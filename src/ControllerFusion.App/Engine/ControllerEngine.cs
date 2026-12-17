@@ -23,12 +23,43 @@ public sealed class ControllerEngine : IAsyncDisposable
     object? lastOutputStatistics;
     public object? OutputStatistics=>output?.PipelineStatistics ?? lastOutputStatistics;
     FusionFeedback? feedback;
+    VirtualOutput? pendingDetach;
+    bool pendingInput, requiresRestart;
+    public bool CanRetryCleanup => !CleanupSucceeded && !requiresRestart && (pendingInput || pendingDetach!=null);
+    public async Task RetryCleanup()
+    {
+        if(!await lifecycle.WaitAsync(0)) return;
+        try
+        {
+            if(!CanRetryCleanup || session!=null) return;
+            Set("正在中斷","正在停止震動並釋放虛擬手柄。");
+            if(pendingInput)
+            {
+                await Task.Run(input.Stop);
+                pendingInput=false;
+            }
+            if(pendingDetach!=null)
+            {
+                await pendingDetach.RetryDetach();
+                pendingDetach=null;
+            }
+            CleanupSucceeded=true;
+            Set("已停止","手柄已斷開，資源已釋放。");
+        }
+        catch(Exception ex)
+        {
+            Log?.Invoke(ex.ToString());
+            Set("釋放未完成",ex.Message);
+        }
+        finally { lifecycle.Release(); }
+    }
     public bool CleanupSucceeded { get; private set; }=true;
     public bool NativeHdAvailable => feedback?.NativeHdAvailable==true;
     public string ActiveTransport { get; private set; }="";
     public string HidingStatus {get;private set;}="尚未套用 HidHide";
     public object? HapticsStatistics=>feedback?.Statistics;
     public string HapticsStatus => feedback?.Status ?? "尚未連接進階回饋";
+    Windows.Gaming.Input.Gamepad? windowsPad;
     int selectedSlot=-1;
     uint? xboxIndex;
     long lastReport,reportCount,windowStart=Stopwatch.GetTimestamp(),windowReports;
@@ -47,6 +78,7 @@ public sealed class ControllerEngine : IAsyncDisposable
     internal long LatestInputTimestamp=>Interlocked.Read(ref lastReport);
     public long Reports => Interlocked.Read(ref reportCount);
     public long FeedbackReports => Interlocked.Read(ref feedbackCount);
+    public double? QueueMs=>output is {Ready:true,QueueMs:>=0} o?o.QueueMs:null;
     public double Hertz { get; private set; }
     public int Battery { get; private set; }=-1;
     public bool Charging { get; private set; }
@@ -82,14 +114,14 @@ public sealed class ControllerEngine : IAsyncDisposable
             {
                 run.Token.ThrowIfCancellationRequested();
                 p=ProfileStore.Copy(Volatile.Read(ref settings));
-                if(p.AutoTransport) p.Transport=await Task.Run(()=>FusionInput.HasUsbDevice(p.Controller),run.Token)?"USB 有線":"藍牙";
+                if(p.AutoTransport && p.Controller is ("Switch 2 Pro" or "PS5 DualSense")) p.Transport=await Task.Run(()=>FusionInput.HasUsbDevice(p.Controller),run.Token)?"USB 有線":"藍牙";
                 await RunOnce(p,run.Token,inputOnly);
                 if(!retryable || run.IsCancellationRequested) break;
                 var live=Volatile.Read(ref settings);
                 if(transportChanged && live.AutoTransport && ++switches<=4) { attempt--; continue; }
                 if(!live.AutoReconnect || attempt>=3) break;
                 Set("等待重新連接",$"輸入中斷；準備第 {attempt+1}/3 次重試。可隨時取消。");
-                await Task.Delay(TimeSpan.FromSeconds(Math.Min(8,2<<attempt)),run.Token);
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(8,(p.Transport=="藍牙"?1:2)<<attempt)),run.Token);
             }
         }
         catch(OperationCanceledException) {Set("已停止","自動連接已取消。");}
@@ -105,8 +137,14 @@ public sealed class ControllerEngine : IAsyncDisposable
             return;
         }
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(external);
+        bool windows=PadCatalog.WindowsPad(p.Controller);
+        Task? poll=null;
+        Task<bool>? driverCheck=null;
         try
         {
+            var connectClock=Stopwatch.StartNew();
+            if(!inputOnly && p.OutputEngine=="HIDMaestro")
+                driverCheck=Task.Run(MaestroOutput.Installed);
             session=linked;CleanupSucceeded=true;lastOutputStatistics=null;
             var token=linked.Token;
             Update(p); ActiveTransport=p.Transport; selectedSlot=-1; fault=null; retryable=false; transportChanged=false;
@@ -115,9 +153,45 @@ public sealed class ControllerEngine : IAsyncDisposable
             statistics.Reset();readiness.Reset();
             windowReports=0; windowStart=Stopwatch.GetTimestamp(); Hertz=0; LastFrame=null; Battery=-1; Charging=false;
             Set("準備連接","啟動隔離的手柄輸入引擎。");
+            if(windows)
+            {
+                Set("搜尋裝置",p.Controller);
+                var matches=PadCatalog.Scan().Where(x=>x.Model==p.Controller && x.Pad!=null).ToArray();
+                if(matches.Length!=1)
+                {
+                    retryable=matches.Length==0;
+                    throw new IOException("請在 Windows 連接一支所選類型的手柄。");
+                }
+                var pad=windowsPad=matches[0].Pad!;
+                ActiveTransport=matches[0].Transport;
+                selectedSlot=100;
+                poll=Task.Run(async ()=>{
+                    try
+                    {
+                        using var tick=new PeriodicTimer(TimeSpan.FromMilliseconds(4));
+                        do
+                        {
+                            var reading=pad.GetCurrentReading();
+                            OnFrame(100,PadCatalog.Convert(reading),Stopwatch.GetTimestamp());
+                        }while(await tick.WaitForNextTickAsync(token));
+                    }
+                    catch(OperationCanceledException) when(token.IsCancellationRequested){}
+                    catch(Exception ex){Log?.Invoke(ex.Message);}
+                });
+                using var waitInput=CancellationTokenSource.CreateLinkedTokenSource(token);
+                waitInput.CancelAfter(5000);
+                while(!readiness.IsReady(Stopwatch.GetTimestamp()))
+                {
+                    if(poll.IsCompleted)throw new IOException("手柄已離線。");
+                    await readiness.WaitForStream(waitInput.Token);
+                }
+            }
+            else
+            {
             input.Select(p.Controller,p.Transport);
             startup = Task.Run(()=>input.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ControllerFusion","Input")));
             await startup.WaitAsync(token);
+            Log?.Invoke($"Input start: {connectClock.Elapsed.TotalMilliseconds:F1} ms");
             if(p.Controller=="Switch 2 Pro" && p.Transport=="藍牙") await Task.Run(input.PrepareBluetooth,token);
             Set("搜尋裝置",p.Transport=="藍牙" ? (p.Controller=="Switch 2 Pro"?"已關聯請短按 Home；只有首次配對才長按 SYNC。":"請先在 Windows 完成配對，已配對請按 PS 喚醒。") : p.Controller=="Switch 2 Pro"?"用 USB 資料線連接後，短按 Home 喚醒；不要按 SYNC。":"用 USB 資料線連接後，短按 PS 喚醒。");
             var wait=Stopwatch.StartNew();
@@ -137,12 +211,17 @@ public sealed class ControllerEngine : IAsyncDisposable
             while(true)
             {
                 searchToken.ThrowIfCancellationRequested();
-                if(wait.Elapsed-lastScan>TimeSpan.FromSeconds(2)) { await Task.Run(input.Rescan,searchToken); lastScan=wait.Elapsed; }
-                var model=p.Controller=="Switch 2 Pro"?"Switch2Pro":"DualSense";
-                var matches=input.Devices().Where(d=>d.Model==model && d.Transport==p.Transport).ToArray();
+
+                var model=PadCatalog.Driver(p.Controller);
+                var matches=input.Devices().Where(d=>d.Model==model && (d.Transport==p.Transport || p.AutoTransport && p.Controller is not ("Switch 2 Pro" or "PS5 DualSense"))).ToArray();
+                if(matches.Length==0 && wait.Elapsed-lastScan>TimeSpan.FromSeconds(2))
+                {
+                    await Task.Run(input.Rescan,searchToken);lastScan=wait.Elapsed;
+                    continue;
+                }
                 if(matches.Length>1) throw new IOException("找到多個同型號手柄，請暫時只保留一個，再連接。");
-                if(matches.Length==1) { if(selectedSlot!=matches[0].Slot) { readiness.Reset(); Set("已找到手柄","正在等待有效輸入。"); }Volatile.Write(ref selectedSlot,matches[0].Slot); Battery=matches[0].Battery; if(HasInput && readiness.IsReady(Stopwatch.GetTimestamp())) break; }
-                if(p.Controller=="Switch 2 Pro" && p.Transport=="藍牙" && !paired)
+                if(matches.Length==1) { if(selectedSlot!=matches[0].Slot) { readiness.Reset(); Set("已找到手柄","正在等待有效輸入。"); }Volatile.Write(ref selectedSlot,matches[0].Slot); ActiveTransport=matches[0].Transport; Battery=matches[0].Battery; if(HasInput && readiness.IsReady(Stopwatch.GetTimestamp())) break; }
+                if(matches.Length==0 && p.Controller=="Switch 2 Pro" && p.Transport=="藍牙" && !paired)
                 {
                     var candidates=Candidates;
                     if(candidates.Length==1)
@@ -159,15 +238,21 @@ public sealed class ControllerEngine : IAsyncDisposable
                     else if(candidates.Length>1) throw new IOException("找到多個 Switch 2 Pro 配對候選，請只讓目標手柄進入同步模式。");
                 }
                 if(wait.Elapsed>searchLimit) throw new TimeoutException(awaitingReconnect?"關聯已完成，但未收到手柄重新廣播；請短按 Home 喚醒後重試。":"35 秒內未收到目標手柄的有效輸入。請確認連接方式、資料線或配對狀態，再重試。");
-                await Task.Delay(100,searchToken);
+                if(matches.Length==1)await readiness.WaitForStream(searchToken);
+                else await Task.Delay(75,searchToken);
             }
             }
             catch(OperationCanceledException) when(!token.IsCancellationRequested) { throw new TimeoutException(awaitingReconnect?"關聯已完成，但兩分鐘內未收到有效輸入；請按 Home 喚醒後重試。":"搜尋或配對超過 35 秒。請確認手柄已喚醒／進入配對模式。藍牙掃描："+BluetoothStatus); }
             searchDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+            Log?.Invoke($"Input ready: {connectClock.Elapsed.TotalMilliseconds:F1} ms");
             Set("輸入已就緒","已收到實體手柄報告；正在建立虛擬輸出。",true);
+            if(!windows)
+            {
             feedback=input.OpenFeedback(selectedSlot,p.Output);
             feedback.SetPolicy(p.HdHaptics,p.AdaptiveTriggers);
             try {feedback.ConfigureAudio(p.AudioHaptics,p.AudioGain,p.AudioReplace,p.AudioEndpointId);}catch(Exception e){Log?.Invoke(e.Message);}
+            }
             if(!inputOnly)
             {
             var activeOutput=new VirtualOutput(); output=activeOutput;
@@ -176,31 +261,39 @@ public sealed class ControllerEngine : IAsyncDisposable
             output.AdvancedFeedback=frame=> {
                 if(!ReferenceEquals(output,activeOutput)) return true;
                 var current=Volatile.Read(ref settings);
-                try { bool handled=activeFeedback.Route(frame,(int)current.Rumble,current.AdaptiveTriggers,current.HdHaptics); if(handled) Interlocked.Increment(ref feedbackCount); return handled; }
+                try { bool handled=activeFeedback!=null && activeFeedback.Route(frame,(int)current.Rumble,current.AdaptiveTriggers,current.HdHaptics); if(handled) Interlocked.Increment(ref feedbackCount); return handled; }
                 catch(Exception ex) { var now=Stopwatch.GetTimestamp(); if(lastFeedbackError!=ex.Message || Stopwatch.GetElapsedTime(lastFeedbackErrorAt,now).TotalSeconds>5) {lastFeedbackError=ex.Message;lastFeedbackErrorAt=now;Log?.Invoke("進階回饋："+ex.Message);} return true; }
             };
             output.Fault+=s=>{if(!ReferenceEquals(output,activeOutput))return;fault=s;Log?.Invoke(s);try {linked.Cancel();}catch(ObjectDisposedException){}};
             output.Rumble+=(large,small)=> { if(!ReferenceEquals(output,activeOutput)) return; Interlocked.Increment(ref feedbackCount); SendRumble(large,small); };
-            await output.Start(p.Output,token);
+            bool useMaestro=p.OutputEngine=="HIDMaestro";
+            if(useMaestro && !await driverCheck!)
+            {
+                Log?.Invoke("HIDMaestro driver missing. Using VIIPER.");
+                useMaestro=false;
+            }
+            Log?.Invoke(useMaestro ? p.Output+" / HIDMaestro" : p.Output+" / VIIPER");
+            await output.Start(p.Output,token,useMaestro:useMaestro);
             var priorXbox=output.PriorXbox;
             if(p.Output=="Xbox")
             {
-                for(int i=0;i<40;i++)
+                for(int i=0;i<44;i++)
                 {
                     var added=XInputEndpoint.Connected().Except(priorXbox).ToArray();
-                    if(added.Length==1) {xboxIndex=added[0];break;}
+                    if(added.Length==1) {xboxIndex=added[0];output.ConfirmedXbox=xboxIndex;break;}
                     if(added.Length>1) throw new IOException("多個 Xbox 裝置同時到達，無法確認本次輸出；請重試。");
-                    await Task.Delay(100,token);
+                    await Task.Delay(i<5?20:100,token);
                 }
                 if(xboxIndex==null) throw new IOException("虛擬 USB 已建立，但 XInput 沒有可用控制器槽位；請檢查其他 Xbox 手柄與驅動。");
             }
             if(p.Output!="Xbox")
             {
-                var endpoint=await VirtualHidEndpoint.Wait(p.Output,output.ImportedPort,token);
+                var endpoint=await VirtualHidEndpoint.Wait(p.Output,output.ImportedPort,token,output.MaestroPath);
                 endpoint.CloseDevice();
             }
-            if(p.HidePhysical) HidingStatus=input.ConfigureHiding(selectedSlot,true);
-            Set("遊戲輸出已就緒",$"{p.Controller} → {p.Output}；普通震動回饋已接入。",true,true);
+            if(!windows && p.HidePhysical) HidingStatus=input.ConfigureHiding(selectedSlot,true);
+            Log?.Invoke($"Game ready: {connectClock.Elapsed.TotalMilliseconds:F1} ms");
+            Set("遊戲輸出已就緒",$"{p.Controller} → {p.Output} · {(useMaestro?"HIDMaestro":"VIIPER")}",true,true);
             }
             else Set("輸入測試中","僅讀取實體手柄；可到震動頁測試普通震動。",true);
             long transportProbe=Stopwatch.GetTimestamp();
@@ -208,7 +301,13 @@ public sealed class ControllerEngine : IAsyncDisposable
             {
                 await Task.Delay(250,token);
                 if(!HasInput) {retryable=true;throw new IOException("實體輸入超過 2 秒沒有更新，已停止虛擬輸出。");}
-                if(p.Transport=="藍牙" && Volatile.Read(ref settings).AutoTransport && Stopwatch.GetElapsedTime(transportProbe).TotalSeconds>=2)
+                if(windows)
+                {
+                    if(!Windows.Gaming.Input.Gamepad.Gamepads.Contains(windowsPad!))
+                    {retryable=true;throw new IOException("手柄已離線。");}
+                    continue;
+                }
+                if(p.Controller is ("Switch 2 Pro" or "PS5 DualSense") && p.Transport=="藍牙" && Volatile.Read(ref settings).AutoTransport && Stopwatch.GetElapsedTime(transportProbe).TotalSeconds>=2)
                 {
                     transportProbe=Stopwatch.GetTimestamp();
                     if(await Task.Run(()=>FusionInput.HasUsbDevice(p.Controller),token)) {transportChanged=retryable=true;Set("切換 USB","正在停止藍牙來源並切換至 USB。");break;}
@@ -221,17 +320,20 @@ public sealed class ControllerEngine : IAsyncDisposable
         catch(Exception e) { if(e is TimeoutException)retryable=true; Set("連接未完成",e.Message,HasInput); }
         finally
         {
+            if(poll!=null){linked.Cancel();await poll;}
+            if(driverCheck!=null){try {await driverCheck;}catch(Exception ex){Log?.Invoke(ex.Message);}}
             var current=output; output=null;
             try
             {
-                try { SendRumble(0,0); } catch(Exception ex) {CleanupSucceeded=false;Log?.Invoke("停止震動："+ex.Message);}
-                try {if(current!=null) await current.DisposeAsync();} catch(Exception ex) {CleanupSucceeded=false;Log?.Invoke("虛擬輸出清理："+ex.Message);} finally {if(current!=null)lastOutputStatistics=current.PipelineStatistics;}
+                try { SendRumble(0,0); } catch(Exception ex) {CleanupSucceeded=false;requiresRestart=true;Log?.Invoke("停止震動："+ex.Message);}
+                try {if(current!=null) await current.DisposeAsync();} catch(Exception ex) {CleanupSucceeded=false;if(current?.CanRetryDetach==true)pendingDetach=current;else requiresRestart=true;Log?.Invoke("虛擬輸出清理："+ex);} finally {if(current!=null)lastOutputStatistics=current.PipelineStatistics;}
                 try {feedback?.Dispose();}
                 catch(AggregateException ex) when(ex.Flatten().InnerExceptions.All(e=>e is DeferredFeedbackRetirementException))
                 {Log?.Invoke("進階回饋停止已交由實體輸入生命週期完成。");}
-                catch(Exception ex) {CleanupSucceeded=false;Log?.Invoke("進階回饋清理："+ex.Message);} finally {feedback=null;}
+                catch(Exception ex) {CleanupSucceeded=false;requiresRestart=true;Log?.Invoke("進階回饋清理："+ex.Message);} finally {feedback=null;}
                 if(startup!=null) { try {await startup;} catch { } }
-                try { await Task.Run(input.Stop); } catch(Exception ex) {CleanupSucceeded=false;retryable=false;Set("釋放未完成",ex.Message);}
+                windowsPad=null;
+                try { if(!windows) await Task.Run(input.Stop); } catch(Exception ex) {CleanupSucceeded=false;pendingInput=true;retryable=false;Set("釋放未完成",ex.Message);}
             }
             finally
             {
@@ -243,6 +345,7 @@ public sealed class ControllerEngine : IAsyncDisposable
                     Status=Status with {Detail="手柄已斷開，資源已釋放。"};
                 else if(!CleanupSucceeded && Status.Phase!="釋放未完成")
                     Status=new("釋放未完成","部分連接資源未完整釋放，請到診斷與設定查看記錄。");
+                Log?.Invoke(CleanupSucceeded?"手柄已斷開，資源已釋放。":"釋放未完成");
                 Changed?.Invoke(Status);
             }
         }
@@ -270,10 +373,17 @@ public sealed class ControllerEngine : IAsyncDisposable
     void SendRumble(byte large,byte small)
     {
         double gain=Math.Clamp(Volatile.Read(ref settings).Rumble/100,0,1);
+        if(windowsPad is {} pad)
+        {
+            try {pad.Vibration=new Windows.Gaming.Input.GamepadVibration{LeftMotor=large*gain/255,RightMotor=small*gain/255};}
+            catch(Exception ex){Log?.Invoke(ex.Message);}
+            return;
+        }
         input.Rumble(Volatile.Read(ref selectedSlot),(byte)(large*gain),(byte)(small*gain));
     }
     public void RefreshHiding()
     {
+        if(windowsPad!=null){HidingStatus="HidHide: Windows Gamepad";return;}
         var p=Volatile.Read(ref settings);
         HidingStatus=!HasOutput && p.HidePhysical?"請先建立虛擬輸出，再套用隱藏設定。":input.ConfigureHiding(selectedSlot,p.HidePhysical);
         Log?.Invoke(HidingStatus);
@@ -311,7 +421,7 @@ public sealed class ControllerEngine : IAsyncDisposable
             HidDevice? hid=null;
             try
             {
-                hid=await VirtualHidEndpoint.Wait("PS5",current.ImportedPort,token.Token);
+                hid=await VirtualHidEndpoint.Wait("PS5",current.ImportedPort,token.Token,current.MaestroPath);
                 hid.OpenDevice(false);
                 var data=new byte[hid.Capabilities.InputReportByteLength];int matched=0;
                 while(matched<3)
@@ -336,6 +446,7 @@ public sealed class ControllerEngine : IAsyncDisposable
         if(current?.Ready!=true || current.Mode!="PS5")throw new InvalidOperationException("請先連接 PS5 輸出模式。");
         using var token=CancellationTokenSource.CreateLinkedTokenSource(runCancellation?.Token??CancellationToken.None);
         token.CancelAfter(5000);
+        if(current.UsesMaestro)throw new IOException("PS5 USB Audio: VIIPER");
         await Task.Run(()=>FusionAudioTests.PlayVirtualHaptics(current.ImportedPort,token.Token),token.Token);
     }
     public async Task TestAudio()
@@ -360,7 +471,7 @@ public sealed class ControllerEngine : IAsyncDisposable
         HidDevice? hid=null;
         try
         {
-            hid=await VirtualHidEndpoint.Wait("PS5",current.ImportedPort,token.Token);
+            hid=await VirtualHidEndpoint.Wait("PS5",current.ImportedPort,token.Token,current.MaestroPath);
             hid.OpenDevice(false);
             byte[] Packet(bool enabled) {var data=new byte[hid.Capabilities.OutputReportByteLength];var report=Input.FusionInput.CreateTriggerTestReport(enabled);report.AsSpan(0,Math.Min(report.Length,data.Length)).CopyTo(data);return data;}
             try
@@ -419,7 +530,7 @@ public sealed class ControllerEngine : IAsyncDisposable
     {
         Cancel();
         await lifecycle.WaitAsync();
-        try { if(startup!=null) { try { await startup; } catch { } } await Task.Run(input.Dispose); }
+        try { if(startup!=null) { try { await startup; } catch { } } try {await Task.Run(input.Dispose);} finally {await MaestroOutput.Shutdown();} }
         catch {CleanupSucceeded=false;throw;}
         finally { lifecycle.Release(); }
     }

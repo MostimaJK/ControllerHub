@@ -1,3 +1,21 @@
+# ControllerHub 1.1.0 · Windows 11 x64
+
+- Automatic controller detection, expanded gamepad support and Smooth Tabs for output selection.
+- Faster USB reconnection and mapping. Fixed a Switch 2 Pro startup timeout that could leave the USB interface occupied.
+- Xbox, PS5, Pro1 and Steam / Pro2 now default to HIDMaestro. Existing explicit VIIPER preferences are preserved.
+
+**Downloads** — Choose ControllerHub-v1.1.0-portable-win-x64.exe for a single file with .NET included. The smaller win-x64.zip requires .NET 10 Desktop Runtime x64. Extract it before launching.
+
+**Drivers** — Install [HIDMaestro 2.4.2](https://github.com/hifihedgehog/HIDMaestro/releases/tag/v2.4.2) separately on each PC for default virtual output. The first connection may prompt for elevation. VIIPER fallback requires usbip-win2 Client. Use VIIPER for Pro1/Pro2 motion or PS5 USB audio haptics. Hardware and game compatibility varies.
+
+## 中文说明
+
+新增手柄自动识别、更多手柄类型及滑动输出选择器。优化映射和 USB 重连，修复 Switch 2 Pro 初始化超时后接口可能持续被占用的问题。
+
+便携 EXE 自带 .NET。新电脑使用默认虚拟输出需另装上方 HIDMaestro 驱动。VIIPER 需安装 usbip-win2 Client，适用于 Pro1/Pro2 体感和 PS5 USB 音频触觉。首次连接可能需要管理员确认。
+
+---
+
 # ControllerHub 1.0.0
 
 Connect a Switch 2 Pro Controller or DualSense to Windows 11 x64. The new WebView2 interface shows the progress of device discovery, connection and input initialization. A green check confirms when game output is ready. First launch uses English. Choose Simplified or Traditional Chinese in **Settings & logs → Language**. Existing language preferences are respected.

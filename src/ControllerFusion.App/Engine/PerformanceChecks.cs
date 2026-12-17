@@ -9,7 +9,7 @@ internal static class PerformanceChecks
     static DS4State? snapshotSink;
     internal static async Task Run(string path)
     {
-        const int iterations=20000,repeats=5;
+        const int iterations=200000,repeats=7;
         object Measure(string name,Action action)
         {
             for(int i=0;i<10000;i++)action();
@@ -29,6 +29,11 @@ internal static class PerformanceChecks
         var raw=new DS4State {R2=255,R2Btn=true,LX=140,LY=110};var preferences=new Preferences();
         var mapper=new InputPacketMapper();var destination=new byte[33];
         var mapping=Measure("MapAndEncodeXbox",()=>mapper.Write(raw,preferences,"Xbox",destination));
+        var custom=new Preferences {GL="A + B",GR="L + R",ButtonMap=new(){{"Switch 2 Pro/0",1}}};
+        var remapRaw=new DS4State {Cross=true,BLP=true,BRP=true,LX=188};
+        var remap=Measure("RemapXbox",()=>mapper.Write(remapRaw,custom,"Xbox",destination));
+        var ps=Measure("MapAndEncodePS5",()=>mapper.Write(raw,preferences,"PS5",destination));
+        var pro=Measure("MapAndEncodePro2",()=>mapper.Write(raw,preferences,"Steam / Pro2",destination));
         var buffer=new RealtimeFrameBuffer(()=>0);var held=PadPackets.Encode(raw,"Xbox");var output=new byte[33];
         var roundtrip=Measure("BufferRoundtrip",()=>{buffer.TryWrite(held,"Xbox");buffer.WaitAsync(CancellationToken.None).GetAwaiter().GetResult();if(!buffer.TryReadInto(output,out _))throw new Exception("No queued frame");});
         int n=0;var burst=new RealtimeFrameBuffer(()=>0);
@@ -44,7 +49,7 @@ internal static class PerformanceChecks
             process.Refresh();cpu=process.TotalProcessorTime.TotalMilliseconds-began;wakes=idle.WaitingWakeups;writes=idle.Written;
         }
         var result=new {Runtime=Environment.Version.ToString(),Framework=System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
-            Architecture=System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),Scenarios=new[]{mapping,roundtrip,coalesce,copy},
+            Architecture=System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),Scenarios=new[]{mapping,remap,ps,pro,roundtrip,coalesce,copy},
             Idle=new{SampleMilliseconds=1000,WriterWaitCompletions=wakes,CpuMilliseconds=cpu,Writes=writes},
             Note="Offline synthetic CPU/allocation benchmark after warmup; no radio, USB driver, game, audio, or end-to-end latency measurement. Tiny CPU/wall-time differences require repeated runs."};
         File.WriteAllText(path,JsonSerializer.Serialize(result,new JsonSerializerOptions{WriteIndented=true}));

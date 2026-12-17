@@ -22,6 +22,61 @@ public static class IntegrationChecks
             {packetsUntilRelease++;if(packet[5]==0)break;}
             Check(packetsUntilRelease<=2,"ZR release is never buried behind repeated held reports (actual packets="+packetsUntilRelease+")");
         }
+        foreach(var name in PadCatalog.Models)
+        {
+            var test=new Preferences{Controller=name};PreferenceRules.Validate(test);
+            test.ButtonMap[name+"/0"]=1;
+            var mappedPad=PadPackets.Map(new DS4State{Cross=true},test);
+            Check(!mappedPad.Cross && mappedPad.Circle,"map "+name);
+            foreach(var mode in new[]{"Xbox","PS5","Pro1","Steam / Pro2"})
+                Check(PadPackets.Encode(mappedPad,mode).Length==PadPackets.PacketLength(mode),name+" -> "+mode);
+        }
+        Check(PadCatalog.Model(0x054c,0x09cc)==PadCatalog.DS4 && PadCatalog.Model(0x057e,0x2009)==PadCatalog.Pro &&
+            PadCatalog.Model(0x054c,0x0df2)==PadCatalog.Edge && PadCatalog.Model(0x045e,0x0b13)==PadCatalog.Xbox &&
+            PadCatalog.Model(0x2dc8,1)==PadCatalog.Eight,"controller identity table");
+        var currentPads=await Task.Run(PadCatalog.Scan);
+        Check(currentPads.All(x=>PadCatalog.Models.Contains(x.Model)),"Windows controller enumeration: "+currentPads.Count);
+        var wgi=PadCatalog.Convert(new Windows.Gaming.Input.GamepadReading{Buttons=Windows.Gaming.Input.GamepadButtons.A,LeftThumbstickY=1,RightTrigger=1});
+        Check(wgi.Cross && wgi.LY==0 && wgi.R2==255,"Windows gamepad axes and buttons");
+        var sticks=new Preferences{DeadZone=6};
+        var offset=new DS4State{LX=131,LY=123,RX=129,RY=127};
+        var adjusted=PadPackets.Map(offset,sticks);
+        Check(adjusted.LX==128 && adjusted.LY==128 && adjusted.RX==128 && adjusted.RY==128 && offset.LX==131,"radial dead zone preserves raw state");
+        sticks.DeadZone=0;sticks.SwitchCenter=StickCenter.Read(offset);
+        Check(PadPackets.Map(offset,sticks).LX==128 && PadPackets.Map(new DS4State{LX=255},sticks).LX==255,"center correction retains full travel");
+        Check(new Preferences().OutputEngine=="HIDMaestro","new profiles prefer HIDMaestro");
+        var high=new DS4State{Switch2RawInputStatus=new Switch2RawInputStatus{IsValid=true,LeftStickX=1000,LeftStickY=-800,RightStickX=32767}};
+        var stickAdjusted=PadPackets.Map(high,new Preferences{DeadZone=5});
+        Check(stickAdjusted.Switch2RawInputStatus.LeftStickX==0 && stickAdjusted.Switch2RawInputStatus.RightStickX==32767 && high.Switch2RawInputStatus.LeftStickX==1000,"high precision stick correction");
+        foreach(var mode in new[]{"Xbox","PS5","Pro1","Steam / Pro2"})
+            Check(PadPackets.Encode(stickAdjusted,mode).Length==PadPackets.PacketLength(mode),"adjusted stick packet "+mode);
+        var fastMapper=new InputPacketMapper();
+        var fastBytes=new byte[33];
+        foreach(var pref in new[]{new Preferences(),new Preferences{MotionEnabled=true},new Preferences{DeadZone=5},
+            new Preferences{GL="A + B",GR="L + R",C="ZR",ButtonMap=new(){{"Switch 2 Pro/0",3}}}})
+        foreach(var outputMode in new[]{"Xbox","PS5","Pro1","Steam / Pro2"})
+        {
+            foreach(var sample in new[]{new DS4State{Cross=true,LY=71,Motion=new SixAxis(100,200,300,400,500,600,.004)},
+                new DS4State{BLP=true,BRP=true,Switch2RawInputStatus=new(){CButton=true}},new DS4State()})
+            {
+                int size=fastMapper.Write(sample,pref,outputMode,fastBytes);
+                Check(fastBytes.AsSpan(0,size).SequenceEqual(PadPackets.Encode(PadPackets.Map(sample,pref),outputMode)),
+                    "fast mapping matches reference "+outputMode);
+            }
+        }
+        bool exactAxes=true;
+        for(int axis=0;axis<256;axis++)
+        {
+            var frame=new DS4State {LX=(byte)axis,LY=(byte)axis};
+            var xboxAxes=PadPackets.Encode(frame,"Xbox");
+            var proAxes=PadPackets.Encode(frame,"Pro1");
+            int expected=axis>=128?(axis-128)*32767/127:(axis-128)*256;
+            exactAxes &= BinaryPrimitives.ReadInt16LittleEndian(xboxAxes.AsSpan(6))==expected &&
+                BinaryPrimitives.ReadInt16LittleEndian(xboxAxes.AsSpan(8))==Math.Min(32767,-expected) &&
+                BinaryPrimitives.ReadUInt16LittleEndian(proAxes.AsSpan(4))==(axis>=128?2048+(axis-128)*2047/127:axis*16) &&
+                BinaryPrimitives.ReadUInt16LittleEndian(proAxes.AsSpan(6))==(axis==128?2048:axis<128?2048+(128-axis)*2047/128:(255-axis)*2048/127);
+        }
+        Check(exactAxes,"all 256 axis values preserve endpoint and integer rounding");
         await RealtimeFrameChecks.Run(Check);
         await CleanupChecks.Run(Check);
         await using(var stagedOutput=new VirtualOutput(true))

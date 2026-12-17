@@ -6,7 +6,7 @@
 
 A Windows controller workspace for Switch 2 Pro and DualSense — USB / Bluetooth, virtual gamepads, motion and haptics.
 
-`Windows 11 x64` · `C# / WPF / .NET 10` · `GPL-3.0-or-later` · **v1.0.0**
+`Windows 11 x64` · `C# / WPF / .NET 10` · `GPL-3.0-or-later` · **v1.1.0**
 
 > 主要输入与回馈链路已有实机验证，但尚未完成所有游戏、蓝牙与长时间稳定性验收。请先阅读[功能与相容性](docs/features.md)及[已知问题](docs/known-issues.md)。
 
@@ -28,6 +28,8 @@ A Windows controller workspace for Switch 2 Pro and DualSense — USB / Bluetoot
 - **三语界面**：繁体中文、简体中文、English，即时切换并保存；英文使用随附的 Google Sans。
 - **看懂目前状态**：祖母绿连接胶囊、电量／充电状态、输入率、分阶段连接提示和可预览的诊断报告。
 
+1.1.0 的 Xbox、PS5、Pro1、Steam / Pro2 均默认使用 HIDMaestro。首次连接可能需要 Windows 管理员确认，后续连接复用辅助进程。「诊断与设置 → 虚拟输出引擎」可切换至 VIIPER，下次连接生效。缺少驱动时回退到 VIIPER。PS5 USB 音频触觉和 Pro1 / Pro2 体感仍需 VIIPER。详见[本地测试记录](docs/v1.1.0-local.zh-Hans.md)。
+
 Xbox 是一般 Windows 游戏的建议起点。程序不要求游戏从 Steam 启动；PS5／Pro 模式能否使用进阶功能，仍取决於游戏或输入中介软件支援。
 
 ## v1.0.0 更新
@@ -44,11 +46,11 @@ Xbox 是一般 Windows 游戏的建议起点。程序不要求游戏从 Steam �
 ## 快速开始
 
 1. 下载单 EXE 便携版直接执行；或解压完整 ZIP，保留 EXE、DLL、`Backend` 等资料夹。
-2. **单 EXE 已包含 .NET 10**；ZIP 版需安装 **.NET 10 Desktop Runtime x64**。需要虚拟输出时，两种版本都需要 **usbip-win2 Client** 驱动。
+2. **单 EXE 已包含 .NET 10**；ZIP 版需安装 **.NET 10 Desktop Runtime x64**。虚拟输出默认使用 [HIDMaestro 2.4.2](https://github.com/hifihedgehog/HIDMaestro/releases/tag/v2.4.2) 驱动。VIIPER 需要 **usbip-win2 Client**。
 3. 执行 `ControllerHub.exe`，选择手柄型号、USB／蓝牙，以及输出模式；初次使用建议选 **Xbox**。
 4. 按「连接手柄」，确认显示 **已连接?游戏输出就绪**，再启动游戏。
 
-发布附件请见 [GitHub Releases](https://github.com/MostimaJK/ControllerHub/releases)。1.0.0 的便携包名为 `ControllerHub-v1.0.0-portable-win-x64.exe`，框架相依包为 `ControllerHub-v1.0.0-win-x64.zip`，各附 SHA-256。
+发布附件请见 [GitHub Releases](https://github.com/MostimaJK/ControllerHub/releases)。1.1.0 的便携包名为 `ControllerHub-v1.1.0-portable-win-x64.exe`，框架相依包为 `ControllerHub-v1.1.0-win-x64.zip`，各附 SHA-256。
 
 单 EXE 首次启动会自动准备本机快取，之後重用已校验的文件。它不会自动安装驱动。详见[便携版说明](docs/portable.md)。
 

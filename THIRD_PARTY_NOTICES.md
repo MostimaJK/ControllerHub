@@ -20,3 +20,7 @@ Google Sans: Google Sans Project Authors / [google/fonts](https://github.com/goo
 Portable EXE: bundles Microsoft.NETCore.App and Microsoft.WindowsDesktop.App 10.0.14 (win-x64). Their runtime package LICENSE / THIRD-PARTY-NOTICES files are preserved under licenses/ in the extracted payload. The small launcher uses the .NET Framework already included with Windows 11; it does not install a runtime or driver.
 
 Navigation and application icons are derived from [Lucide](https://lucide.dev/). The upstream license is included in `Web/icons/LICENSE.txt` in the application and `desktop/icons/LICENSE.txt` in the source.
+
+## Additional components in 1.1.0
+
+[HIDMaestro 2.4.2](https://github.com/hifihedgehog/HIDMaestro/releases/tag/v2.4.2) Core (MIT), notices in HIDMaestro/. Google Material icons, license and attribution in Web/material/.

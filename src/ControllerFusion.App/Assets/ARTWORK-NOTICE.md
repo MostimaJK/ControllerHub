@@ -19,3 +19,9 @@ Source: Controller Asset Pack/DualSense Controller Image/Default/Templates/White
 SHA256: 1047c1d20888df9b85f8e5377558318b646d95671c1c09aa0dfe5574159013be
 License: MIT; full notice in Gamepad-Asset-Pack-LICENSE.txt. Image unchanged; rendered with uniform scaling in WPF.
 The author describes some pack assets as derived from official images and recommends this pack for personal/community use rather than commercially released games. Repository licensing does not grant PlayStation trademark rights or imply Sony endorsement.
+
+## Controller layouts and local product previews
+
+Xbox Series X Controller Overlay, Switch Pro Controller Overlay, DualShock 4 Controller V2 Model Overlay and Xbox One S Controller Overlay - White are unchanged PNGs from the same Gamepad-Asset-Pack commit above. They are the bundled layouts in Assets/Pads. The Xbox One S layout represents an unspecified standard gamepad. Edge and 8BitDo use family-level fallbacks when a local product photo is unavailable.
+
+Local development builds can load optional images from artifacts/pad-photos. Those files are not part of the MIT asset pack and are excluded from publishing. They depict representative hardware, not the detected colour or exact SKU.

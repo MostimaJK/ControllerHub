@@ -6,7 +6,7 @@
 
 A Windows controller workspace for Switch 2 Pro and DualSense — USB / Bluetooth, virtual gamepads, motion and haptics.
 
-`Windows 11 x64` · `C# / WPF / .NET 10` · `GPL-3.0-or-later` · **v1.0.0**
+`Windows 11 x64` · `C# / WPF / .NET 10` · `GPL-3.0-or-later` · **v1.1.0**
 
 > 主要輸入與回饋鏈路已有實機驗證，但尚未完成所有遊戲、藍牙與長時間穩定性驗收。請先閱讀[功能與相容性](docs/features.md)及[已知問題](docs/known-issues.md)。
 
@@ -44,11 +44,11 @@ Xbox 是一般 Windows 遊戲的建議起點。程式不要求遊戲從 Steam �
 ## 快速開始
 
 1. 下載單 EXE 便攜版直接執行；或解壓完整 ZIP，保留 EXE、DLL、`Backend` 等資料夾。
-2. **單 EXE 已包含 .NET 10**；ZIP 版需安裝 **.NET 10 Desktop Runtime x64**。需要虛擬輸出時，兩種版本都需要 **usbip-win2 Client** 驅動。
+2. **單 EXE 已包含 .NET 10**；ZIP 版需安裝 **.NET 10 Desktop Runtime x64**。虛擬輸出預設使用 [HIDMaestro 2.4.2](https://github.com/hifihedgehog/HIDMaestro/releases/tag/v2.4.2) 驅動。VIIPER 需要 **usbip-win2 Client**。
 3. 執行 `ControllerHub.exe`，選擇手柄型號、USB／藍牙，以及輸出模式；初次使用建議選 **Xbox**。
 4. 按「連接手柄」，確認顯示 **已連接・遊戲輸出就緒**，再啟動遊戲。
 
-發布附件請見 [GitHub Releases](https://github.com/MostimaJK/ControllerHub/releases)。1.0.0 的便攜包名為 `ControllerHub-v1.0.0-portable-win-x64.exe`，框架相依包為 `ControllerHub-v1.0.0-win-x64.zip`，各附 SHA-256。
+發布附件請見 [GitHub Releases](https://github.com/MostimaJK/ControllerHub/releases)。1.1.0 的便攜包名為 `ControllerHub-v1.1.0-portable-win-x64.exe`，框架相依包為 `ControllerHub-v1.1.0-win-x64.zip`，各附 SHA-256。
 
 單 EXE 首次啟動會自動準備本機快取，之後重用已校驗的檔案。它不會自動安裝驅動。詳見[便攜版說明](docs/portable.md)。
 

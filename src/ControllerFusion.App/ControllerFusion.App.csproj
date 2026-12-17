@@ -11,13 +11,14 @@
     <RootNamespace>ControllerFusion</RootNamespace>
     <Product>ControllerHub</Product>
     <Description>Switch 2 Pro and DualSense controller workspace for Windows</Description>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <None Include="..\..\upstream\DS4Windows\extras\HidHide_1.5.230_x64.exe" Link="Backend\HidHide_1.5.230_x64.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\upstream\DS4Windows\extras\HidHide-1.5.230-LICENSE.txt" Link="Backend\HidHide-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Resource Include="Assets\DualSense.png" />
+    <None Update="Assets/Pads/*.png" TargetPath="Web/Pads/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../artifacts/pad-photos/*.png" Link="Web/photos/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
     <Resource Include="Assets\Fonts\*.ttf" />
     <EmbeddedResource Include="Localization\*.json" LogicalName="ControllerHub.Localization.%(Filename)%(Extension)" />
     <None Update="Assets\Gamepad-Asset-Pack-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -31,9 +32,12 @@
   <ItemGroup>
     <None Update="Assets/DualSense.png" TargetPath="Web/DualSense.png" CopyToOutputDirectory="PreserveNewest" />
     <Resource Include="app.ico" />
+    <Content Include="../../desktop/material/*.svg;../../desktop/material/LICENSE.txt;../../desktop/material/NOTICE.txt" Link="Web/material/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Resource Include="../../desktop/icons/*.png" Link="Icons/%(Filename)%(Extension)" />
     <Content Include="../../desktop/icons/*.svg;../../desktop/icons/LICENSE.txt" Link="Web/icons/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../desktop/pro-front.png;../../desktop/pro-rear.png;../../desktop/index.html;../../desktop/shell.css;../../desktop/shell.js;../../desktop/webview.js" Link="Web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Reference Include="HIDMaestro.Core" HintPath="../../artifacts/hm242/HIDMaestro.Core.dll" />
+    <Content Include="../../artifacts/hm242/LICENSE;../../artifacts/hm242/THIRD-PARTY-NOTICES.txt" Link="HIDMaestro/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3537.50" />
   </ItemGroup>
   <Target Name="ExcludeOriginalAppInstallers" AfterTargets="ComputeResolvedFilesToPublishList">

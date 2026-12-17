@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup>
+<AppDir Condition="'$(AppDir)' == ''">../../src/ControllerFusion.App/bin/x64/Release/$(ControllerHubTargetFramework)</AppDir>
+<TargetFramework>$(ControllerHubTargetFramework)</TargetFramework>
+<OutputType>Exe</OutputType><UseWPF>true</UseWPF><PlatformTarget>x64</PlatformTarget><ImplicitUsings>enable</ImplicitUsings>
+<EnableDefaultItems>false</EnableDefaultItems>
+</PropertyGroup>
+<ItemGroup>
+<Compile Include="ConnectionBench.cs"/>
+<Reference Include="ControllerHub" HintPath="$(AppDir)/ControllerHub.dll" Private="false"/>
+<Reference Include="DS4Windows" HintPath="$(AppDir)/DS4Windows.dll" Private="false"/>
+</ItemGroup>
+</Project>

@@ -45,9 +45,42 @@ public sealed class VirtualOutput : IAsyncDisposable
     public uint[] PriorXbox { get; private set; }=Array.Empty<uint>();
 
     static int FreePort() { var l=new TcpListener(IPAddress.Loopback,0); l.Start(); int p=((IPEndPoint)l.LocalEndpoint).Port; l.Stop(); return p; }
-    public async Task Start(string mode,CancellationToken token,bool attach=true)
+    MaestroOutput? maestro;
+    internal double QueueMs=>frames.LastDelay;
+    public bool UsesMaestro=>maestro!=null;
+    internal string? MaestroPath {get;private set;}
+    public async Task Start(string mode,CancellationToken token,bool attach=true,bool useMaestro=false)
     {
         Mode=mode;
+        if(useMaestro && attach)
+        {
+            if(mode=="Xbox")PriorXbox=XInputEndpoint.Connected();
+            var before=mode=="Xbox"?null:VirtualHidEndpoint.Paths(mode);
+            maestro=new MaestroOutput(mode);
+            await maestro.Start(token);
+            if(before!=null)
+            {
+                for(int n=0;n<40;n++)
+                {
+                    var added=VirtualHidEndpoint.Paths(mode).Except(before,StringComparer.OrdinalIgnoreCase).ToArray();
+                    if(added.Length==1){MaestroPath=added[0];break;}
+                    if(added.Length>1)throw new IOException("Ambiguous HIDMaestro endpoint");
+                    await Task.Delay(50,token);
+                }
+                if(MaestroPath==null)throw new IOException("HIDMaestro endpoint unavailable: "+mode);
+            }
+            lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
+            var ct=lifetime.Token;
+            writer=Task.Run(()=>RunWriter(maestro.Write,ct));
+            reader=Task.Run(async ()=>{
+                try {await maestro.Read(frame=>{
+                    if(AdvancedFeedback?.Invoke(frame)!=true && DecodeFeedback(mode,frame) is {} m) Rumble?.Invoke(m.Large,m.Small);
+                },ct);}
+                catch(Exception ex) {if(!ct.IsCancellationRequested) FailOnce("HIDMaestro: "+ex.Message);}
+            });
+            Ready=Volatile.Read(ref failed)==0;
+            return;
+        }
         usbip=Processes.FindUsbip();
         if(attach && usbip==null) throw new IOException("尚未安裝 USB/IP 驅動。請到「診斷與設定」安裝，或指定 usbip.exe。");
         if(attach) await CommandRunner(usbip!,new[]{"port"},token);
@@ -180,6 +213,51 @@ public sealed class VirtualOutput : IAsyncDisposable
         if(device==null) yield break;
         foreach(int port in OutputLease.Ports(output,usbPort,device.BusId,device.DevId)) yield return port;
     }
+    internal uint? ConfirmedXbox {get;set;}
+    internal Func<bool>? CheckPresence;
+    internal async Task VerifyMaestroRelease()
+    {
+        for(int attempt=0;attempt<12;attempt++)
+        {
+            bool present=CheckPresence?.Invoke() ?? (ConfirmedXbox is uint slot ? XInputEndpoint.Read(slot)!=null :
+                MaestroPath!=null && VirtualHidEndpoint.Paths(Mode).Contains(MaestroPath,StringComparer.OrdinalIgnoreCase));
+            if(!present){CanRetryDetach=false;return;}
+            await Task.Delay(100).ConfigureAwait(false);
+        }
+        throw new IOException("虛擬輸出尚未完成釋放。");
+    }
+    internal bool CanRetryDetach { get; private set; }
+    string? portFailure;
+    internal async Task RetryDetach()
+    {
+        if(maestro!=null && CanRetryDetach){await VerifyMaestroRelease();return;}
+        if(!CanRetryDetach || !await DetachAndVerify())
+            throw new IOException(portFailure ?? "虛擬輸出尚未完成釋放。");
+        CanRetryDetach=false;
+    }
+    async Task<bool> DetachAndVerify()
+    {
+        if(usbip==null || device==null)return true;
+        try
+        {
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            var ports=await CommandRunner(usbip,new[]{"port"},timeout.Token);
+            foreach(int port in FindOwnedPorts(ports))
+            {
+                try {await CommandRunner(usbip,new[]{"detach","-p",port.ToString()},timeout.Token);}
+                catch(Exception ex){portFailure=ex.Message;Log?.Invoke("移除本次虛擬連接埠失敗："+ex.Message);}
+            }
+            for(int attempt=0;attempt<3;attempt++)
+            {
+                if(!FindOwnedPorts(await CommandRunner(usbip,new[]{"port"},timeout.Token)).Any())
+                {if(leaseFile!=null)File.Delete(leaseFile);return true;}
+                await Task.Delay(100,timeout.Token);
+            }
+            portFailure??="USB/IP 仍列出本次虛擬連接埠。";
+        }
+        catch(Exception ex){portFailure=ex.Message;Log?.Invoke("虛擬連接埠驗證失敗："+ex.Message);}
+        return false;
+    }
     public async ValueTask DisposeAsync()
     {
         if(Interlocked.Exchange(ref disposed,1)!=0) return;
@@ -187,32 +265,19 @@ public sealed class VirtualOutput : IAsyncDisposable
         frames.Complete();
         lifetime?.Cancel();
         foreach(var task in new[]{reader,writer}) if(task!=null) { try { await task; } catch { } }
-        var failures=new List<Exception>();
-        if(stream!=null) { try { using var neutral=new CancellationTokenSource(500); await stream.WriteAsync(PadPackets.Encode(new DS4Windows.DS4State(),Mode),neutral.Token); } catch { } try {await stream.DisposeAsync();}catch(Exception ex){failures.Add(ex);} }
-        string? portFailure=null;
-        async Task<bool> DetachAndVerify()
+        if(maestro!=null)
         {
-            if(usbip==null || device==null)return true;
             try
             {
-                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(6));
-                var ports=await CommandRunner(usbip,new[]{"port"},timeout.Token);
-                foreach(int port in FindOwnedPorts(ports))
-                {
-                    try {await CommandRunner(usbip,new[]{"detach","-p",port.ToString()},timeout.Token);}
-                    catch(Exception ex){portFailure=ex.Message;Log?.Invoke("移除本次虛擬連接埠失敗："+ex.Message);}
-                }
-                for(int attempt=0;attempt<3;attempt++)
-                {
-                    if(!FindOwnedPorts(await CommandRunner(usbip,new[]{"port"},timeout.Token)).Any())
-                    {if(leaseFile!=null)File.Delete(leaseFile);return true;}
-                    await Task.Delay(100,timeout.Token);
-                }
-                portFailure??="USB/IP 仍列出本次虛擬連接埠。";
+                await maestro.DisposeAsync();
+                CanRetryDetach=true;
+                await VerifyMaestroRelease();
             }
-            catch(Exception ex){portFailure=ex.Message;Log?.Invoke("虛擬連接埠驗證失敗："+ex.Message);}
-            return false;
+            finally {lifetime?.Dispose();}
+            return;
         }
+        var failures=new List<Exception>();
+        if(stream!=null) { try { using var neutral=new CancellationTokenSource(500); await stream.WriteAsync(PadPackets.Encode(new DS4Windows.DS4State(),Mode),neutral.Token); } catch { } try {await stream.DisposeAsync();}catch(Exception ex){failures.Add(ex);} }
         bool released=await DetachAndVerify();
         if(bus.HasValue && client!=null) {try {using var timeout=new CancellationTokenSource(1500);await client.RemoveBusAsync(bus.Value,timeout.Token);}catch(Exception ex){Log?.Invoke("移除本次虛擬匯流排："+ex.Message);}}
         if(broker!=null)
@@ -227,6 +292,7 @@ public sealed class VirtualOutput : IAsyncDisposable
         // Re-check only the endpoint owned by this session, retaining its lease
         // until absence is proven. Never report a swallowed detach as success.
         if(!released)released=await DetachAndVerify();
+        CanRetryDetach=!released && failures.Count==0;
         if(!released)failures.Add(new IOException("虛擬輸出尚未完成釋放，復原紀錄已保留。"+portFailure));
         if(failures.Count!=0)throw new AggregateException("虛擬輸出清理未完成。",failures);
     }

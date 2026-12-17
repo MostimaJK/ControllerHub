@@ -61,6 +61,8 @@ internal sealed class RealtimeFrameBuffer
             SignalNoLock();return true;
         }
     }
+    double lastDelay=-1;
+    internal double LastDelay=>Volatile.Read(ref lastDelay);
     internal bool TryReadInto(Span<byte> destination,out int length)
     {
         lock(gate)
@@ -79,6 +81,7 @@ internal sealed class RealtimeFrameBuffer
                 }
             }
             else {head=(head+1)%Capacity;count--;}
+            Volatile.Write(ref lastDelay,Stopwatch.GetElapsedTime(receivedAt[index],now).TotalMilliseconds);
             length=lengths[index];packets.AsSpan(index*MaximumPacketLength,length).CopyTo(destination);
             if(count==0)wake.Wait(0);return true;
         }

@@ -14,6 +14,15 @@ internal static class CleanupChecks
     }
     internal static async Task Run(Action<bool,string> check)
     {
+        var reads=0;
+        await using(var delayed=new VirtualOutput{CheckPresence=()=>++reads<3})
+        {
+            await delayed.VerifyMaestroRelease();
+            check(reads==3,"HIDMaestro waits for Windows endpoint disappearance");
+            delayed.CheckPresence=()=>true;
+            try {await delayed.VerifyMaestroRelease();check(false,"busy endpoint incorrectly released");}
+            catch(IOException){check(true,"HIDMaestro rejects a lingering device");}
+        }
         await using(var engine=new ControllerEngine())
         {
             typeof(ControllerEngine).GetProperty(nameof(ControllerEngine.CleanupSucceeded))!.SetValue(engine,false);
@@ -31,7 +40,16 @@ internal static class CleanupChecks
         {
             var output=Fixture((_,args,_)=>args.First()=="detach"?Task.FromException<string>(new IOException("Injected detach failure")):Task.FromResult(Ports),lease);
             bool failed=false;try {await output.DisposeAsync();}catch(IOException){failed=true;}catch(AggregateException){failed=true;}
+            check(output.CanRetryDetach,"only pending port cleanup can be retried");
             check(failed && File.Exists(lease),"failed driver detach is reported and retains exact recovery lease");
+            await using var retryEngine=new ControllerEngine();
+            typeof(ControllerEngine).GetProperty(nameof(ControllerEngine.CleanupSucceeded))!.SetValue(retryEngine,false);
+            typeof(ControllerEngine).GetField("pendingDetach",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(retryEngine,output);
+            await retryEngine.RetryCleanup();
+            check(!retryEngine.CleanupSucceeded && retryEngine.CanRetryCleanup && File.Exists(lease),"manual retry keeps busy port blocked");
+            output.CommandRunner=(_,_,_)=>Task.FromResult("");
+            await retryEngine.RetryCleanup();
+            check(retryEngine.CleanupSucceeded && !output.CanRetryDetach && !File.Exists(lease),"manual retry verifies absence before clearing lease");
         }
         finally {File.Delete(lease);}
         foreach(string scenario in new[]{"success","retained","transient"})

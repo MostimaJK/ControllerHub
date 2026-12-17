@@ -4,14 +4,14 @@
 
 Connect a Nintendo Switch 2 Pro Controller or Sony DualSense to a Windows PC over USB or Bluetooth. Choose the virtual controller your game expects, map extra buttons, and adjust motion and rumble from one window.
 
-Windows 11 x64 · .NET 10 · GPL-3.0-or-later · **v1.0.0**
+Windows 11 x64 · .NET 10 · GPL-3.0-or-later · **v1.1.0**
 
 ![ControllerHub controller page in English, shown offline](docs/screenshots/english-overview.png)
 
 ## Quick start
 
 1. Open [GitHub Releases](https://github.com/MostimaJK/ControllerHub/releases) and choose a Windows x64 download. The portable EXE includes .NET and prepares a local cache on first launch. The smaller ZIP requires the **.NET 10 Desktop Runtime x64**. Extract the entire ZIP before running it.
-2. For virtual gamepad output, install the **usbip-win2 Client** driver. Both downloads require it. To check physical input alone, use the input-only test on the controller page.
+2. For virtual gamepad output, install the [HIDMaestro 2.4.2](https://github.com/hifihedgehog/HIDMaestro/releases/tag/v2.4.2) driver on each PC. VIIPER fallback requires **usbip-win2 Client**. To check physical input alone, use the input-only test on the controller page.
 3. Open ControllerHub, choose your controller and connection method, then select an output mode. **Xbox** is a good starting point for most Windows games.
 4. Select **Connect controller**. Once the app shows **Connected · Game output ready**, open your game.
 
@@ -27,7 +27,7 @@ The app starts in English on first launch. Open **Settings & logs → Language**
 | Motion | Read six-axis input, save a stationary calibration and forward motion to a compatible output mode. |
 | Diagnostics | Follow the connection steps, check battery and input report rate, and preview a diagnostic report. Report rate measures incoming samples, not end-to-end latency. |
 
-See the [1.0.0 release notes](RELEASE_NOTES.md) for downloads and validation limits. Detailed guides in Traditional Chinese cover [installation](docs/install.md), [usage](docs/usage.md), [compatibility](docs/features.md), [troubleshooting](docs/troubleshooting.md) and [known issues](docs/known-issues.md).
+See the [1.1.0 release notes](RELEASE_NOTES.md) for downloads and validation limits. Detailed guides in Traditional Chinese cover [installation](docs/install.md), [usage](docs/usage.md), [compatibility](docs/features.md), [troubleshooting](docs/troubleshooting.md) and [known issues](docs/known-issues.md).
 
 ## Build from source
 

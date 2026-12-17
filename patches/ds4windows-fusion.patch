@@ -106,7 +106,7 @@ index 1d5ded3..14be020 100644
                  }
              }
 diff --git a/DS4Windows/DS4Control/ControlService.cs b/DS4Windows/DS4Control/ControlService.cs
-index 32f56da..6e42e1e 100644
+index 32f56da..0fd24d5 100644
 --- a/DS4Windows/DS4Control/ControlService.cs
 +++ b/DS4Windows/DS4Control/ControlService.cs
 @@ -908,18 +908,21 @@ namespace DS4Windows
@@ -159,7 +159,16 @@ index 32f56da..6e42e1e 100644
          private bool EnsureHidHideSessionForDevice(DS4Device dev)
          {
              if (PortableLabContext.IsActive) return false;
-@@ -2953,7 +2974,8 @@ namespace DS4Windows
+@@ -2862,7 +2883,7 @@ namespace DS4Windows
+                 if (showlog)
+                     LogDebug(DS4WinWPF.Properties.Resources.Starting);
+ 
+-                Thread.Sleep(2000);
++                if (!ControllerFusion.Input.FusionInput.InputOnly) Thread.Sleep(2000);
+ 
+                 bool runningAsAdmin = Global.IsAdministrator();
+                 if (Global.outputKBMHandler.GetIdentifier() != FakerInputHandler.IDENTIFIER && !runningAsAdmin)
+@@ -2953,11 +2974,12 @@ namespace DS4Windows
                      // USB/IP output imported. Remove those ports before HID
                      // discovery or DS4Windows will ingest its own VIIPER DS4,
                      // create a second output/UAC endpoint, and recurse.
@@ -169,6 +178,11 @@ index 32f56da..6e42e1e 100644
                      // Let usbccgp/HID finish publishing removal before the
                      // first input snapshot; otherwise a detached interface can
                      // remain enumerable for one final discovery pass.
+-                    Thread.Sleep(250);
++                    if (!ControllerFusion.Input.FusionInput.InputOnly) Thread.Sleep(250);
+ 
+                     StartupDiag("DS4Devices.findControllers dispatch begin");
+                     eventDispatcher.Invoke(() =>
 @@ -3013,13 +3035,14 @@ namespace DS4Windows
                      LogDebug($"Sunshine controller bridge could not start: {bridgeException.Message}", true);
                  }
@@ -635,7 +649,7 @@ index 197a3fb..6bffaaa 100644
              finally { Monitor.Exit(rumbleTransactionGate); }
          }
 diff --git a/DS4Windows/DS4Control/Switch2/Switch2ProUsbProductionCoordinator.cs b/DS4Windows/DS4Control/Switch2/Switch2ProUsbProductionCoordinator.cs
-index badeadb..dfd09b7 100644
+index badeadb..f7dddeb 100644
 --- a/DS4Windows/DS4Control/Switch2/Switch2ProUsbProductionCoordinator.cs
 +++ b/DS4Windows/DS4Control/Switch2/Switch2ProUsbProductionCoordinator.cs
 @@ -1,4 +1,4 @@
@@ -668,7 +682,26 @@ index badeadb..dfd09b7 100644
              }
          }
  
-@@ -523,6 +525,11 @@ internal sealed class Switch2ProUsbProductionCoordinator
+@@ -413,6 +415,18 @@ internal sealed class Switch2ProUsbProductionCoordinator
+                         lease.MaximumOutputOperationMilliseconds,
+                         out startupAdvance))
+                 {
++                    // No input pump or feedback owner exists yet. Reopen only after
++                    // exact command retirement and successful composite disposal.
++                    if (ControllerFusion.Input.FusionInput.InputOnly &&
++                        startupAdvance.CommandFailure == Switch2ProUsbStartupCommandFailure.CommandTimedOut &&
++                        completedStartup?.State == Switch2ProUsbStartupTransactionState.Retired &&
++                        lease.TryWaitForInputQuiescence(LifecycleTimeoutMilliseconds))
++                    {
++                        lease.DisposeQuiesced();
++                        RearmProvenUnownedAttempt(registration);
++                        Diagnostic("Switch 2 Pro USB startup timed out; composite released for rediscovery.");
++                        return;
++                    }
+                     Retain(bundle);
+                     Diagnostic("Switch 2 Pro USB pre-calibration startup " +
+                         $"failed closed: {startupCreateFailure}/" +
+@@ -523,6 +537,11 @@ internal sealed class Switch2ProUsbProductionCoordinator
                      Diagnostic("Switch 2 Pro USB gyro calibration persistence could not bind; this connection will recalibrate in memory.");
                  }
              }

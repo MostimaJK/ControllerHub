@@ -67,6 +67,7 @@ public sealed partial class MainWindow
 
     object? Describe(UIElement element)
     {
+        if(element is StackPanel {Tag:"sticks"})return new {kind="sticks",values=stickCoordinates};
         if (element.Visibility != Visibility.Visible) return null;
         if(element is StackPanel {Tag: List<ConnectionStep> steps})
             return new {kind="connectionSteps",steps};
@@ -101,12 +102,11 @@ public sealed partial class MainWindow
         {
             int columns=panel is Grid grid ? grid.ColumnDefinitions.Count : panel is UniformGrid uniform ? uniform.Columns : 0;
             var children=panel.Children.Cast<UIElement>().Select(child=>new { node=Describe(child),col=Grid.GetColumn(child)+1,row=Grid.GetRow(child)+1 }).ToArray();
-            return new {kind="layout",columns,grid=panel is Grid, horizontal=panel is StackPanel stack && stack.Orientation==Orientation.Horizontal,children};
+            return new {kind="layout",advanced=Equals(panel.Tag,"advanced"),columns,grid=panel is Grid, horizontal=panel is StackPanel stack && stack.Orientation==Orientation.Horizontal,children};
         }
         if(element is ControllerDrawing drawing)
         {
-            string asset = drawing.IsDualSense ? "DualSense" : drawing.Rear ? "pro-rear" : "pro-front";
-            return new {kind="art", asset};
+            return new {kind="art",asset=drawing.Asset,alt=drawing.Model};
         }
         return null;
     }
@@ -116,12 +116,12 @@ public sealed partial class MainWindow
         if (!desktopMode) return;
         revision++; desktopControls.Clear(); liveText.Clear(); badges.Clear();
         var body=Describe(main);
-        SendDesktop("HUB",JsonSerializer.Serialize(new {labels=DesktopPages.Select(UiText.Get),index=Array.IndexOf(DesktopPages,page),language=UiText.Current,tray=preferences.MinimizeToTray,revision,body}));
+        SendDesktop("HUB",JsonSerializer.Serialize(new {labels=DesktopPages.Select(x=>UiText.Get(x=="背鍵 / C 鍵"?"按鍵映射":x)),index=Array.IndexOf(DesktopPages,page),language=UiText.Current,tray=preferences.MinimizeToTray,revision,body}));
     }
     void PublishReadings()
     {
         if (!desktopMode) return;
-        var packet=JsonSerializer.Serialize(new {revision,badges=badges.Select(b=>new {state=b.State,label=b.Label}),text=liveText.Select(t=>t.Text)});
+        var packet=JsonSerializer.Serialize(new {revision,sticks=stickCoordinates,badges=badges.Select(b=>new {state=b.State,label=b.Label}),text=liveText.Select(t=>t.Text)});
         if(packet!=lastTelemetry){SendDesktop("LIVE",packet);lastTelemetry=packet;}
     }
 }

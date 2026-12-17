@@ -1,6 +1,7 @@
 ﻿param([switch]$VerifyOnly)
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
+& "$PSScriptRoot/restore-maestro.ps1" -VerifyOnly:$VerifyOnly
 $taskLock = Get-Content -LiteralPath (Join-Path $taskRoot 'DEPENDENCIES.lock.json') -Raw | ConvertFrom-Json
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is required to restore pinned upstream sources.' }
 function Restore-Source($Name, $Repository, $Revision) {

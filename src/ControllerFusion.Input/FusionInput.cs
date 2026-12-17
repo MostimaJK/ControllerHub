@@ -26,7 +26,12 @@ public sealed partial class FusionInput : IDisposable
         if(service?.running==true) throw new IOException("請先停止目前的實體輸入工作階段。");
         targetController=controller;targetTransport=transport;
     }
-    private void ApplySelection()=>Global.DeviceOptions.DualSenseOpts.Enabled=targetController=="" || targetController=="PS5 DualSense";
+    private void ApplySelection()
+    {
+        Global.DeviceOptions.DualSenseOpts.Enabled=targetController is "" or "PS5 DualSense" or "DualSense Edge";
+        Global.DeviceOptions.DS4DeviceOpts.Enabled=targetController=="PS4 DualShock 4";
+        Global.DeviceOptions.SwitchProDeviceOpts.Enabled=targetController=="Switch Pro";
+    }
     public static bool IsUsbipDevice(string path,int importedPort) => importedPort>=0 && Global.TryResolveUsbIpWin2Device(path,out bool ancestor,out int port) && ancestor && port==importedPort;
     public static bool IsUsbipDevice(string path) => Global.TryResolveUsbIpWin2Device(path,out bool ancestor,out _) && ancestor;
     public static DS4Windows.Switch2.Switch2Advertisement NormalizeKnownProWake(
@@ -83,9 +88,7 @@ public sealed partial class FusionInput : IDisposable
         config.AddRule(NLog.LogLevel.Info, NLog.LogLevel.Fatal, new NLog.Targets.FileTarget("fusion") { FileName=Path.Combine(directory,"engine.log") });
         NLog.LogManager.Configuration = config;
         Global.UseExclusiveMode = false;
-        Global.DeviceOptions.DS4DeviceOpts.Enabled = false;
         ApplySelection();
-        Global.DeviceOptions.SwitchProDeviceOpts.Enabled = false;
         Global.DeviceOptions.JoyConDeviceOpts.Enabled = false;
         Global.DeviceOptions.DS3DeviceOpts.Enabled = false;
         for (int i = 0; i < Global.DinputOnly.Length; i++)
@@ -138,7 +141,7 @@ public sealed partial class FusionInput : IDisposable
 
     public InputDevice[] Devices() => service == null ? Array.Empty<InputDevice>() :
         service.DS4Controllers.Select((d, slot) => d == null ? null :
-            new InputDevice(slot, d.DeviceType.ToString(),
+            new InputDevice(slot, d.DeviceType==DS4Windows.InputDevices.InputDeviceType.DualSense && d.HidDevice.Attributes.ProductId==0x0df2?"DualSenseEdge":d.DeviceType.ToString(),
                 d.ConnectionType == ConnectionType.BT ? "藍牙" : "USB 有線", d.Battery, d.Charging))
             .Where(d => d != null).ToArray();
 
@@ -157,9 +160,10 @@ public sealed partial class FusionInput : IDisposable
     public void Rescan() { if (service?.running == true) service.HotPlug(); }
     public void Stop()
     {
-        if(service?.running==true && !service.Stop(false,true))
+        if(service!=null && (service.running || stopFailed) && !service.Stop(false,true))
         {stopFailed=true;throw new IOException(targetTransport=="USB 有線"?"USB 手柄尚未完成釋放。請關閉程式，拔下 USB 等 5 秒再接回後重試。":"實體輸入尚未完成釋放，請關閉程式後重試。");}
         FusionHidingJournal.Complete();
+        stopFailed=false;
     }
     public string BluetoothStatus
     {

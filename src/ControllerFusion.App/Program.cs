@@ -15,6 +15,14 @@ public sealed class Preferences
 {
     public string Language { get; set; } = UiText.DefaultLanguage;
     public string Controller { get; set; } = "Switch 2 Pro";
+    public bool DetectPad {get;set;}=true;
+    public Dictionary<string,int> ButtonMap {get;set;}=new();
+    public double DeadZone { get; set; }
+    public StickCenter SwitchCenter { get; set; }
+    public Dictionary<string,StickCenter> ExtraCenters {get;set;}=new();
+    public StickCenter SonyCenter { get; set; }
+    [System.Text.Json.Serialization.JsonPropertyName("XboxEngine")] // Preserve v1.0 local preferences.
+    public string OutputEngine { get; set; } = "HIDMaestro";
     public string Output { get; set; } = "Xbox";
     public string Transport { get; set; } = "藍牙";
     public string GL { get; set; } = "B";
@@ -46,6 +54,7 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if(args is ["--maestro-output",var pipeName]) {Environment.ExitCode=MaestroOutput.Serve(pipeName);return;}
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         if(args.Contains("--crash-test-output"))
         {
@@ -83,6 +92,20 @@ public static class Program
                 var probe = Task.Run(async () =>
                 {
                     using var input = new Input.FusionInput();
+                    if(args.Contains("--measure-start"))
+                    {
+                        input.Select("Switch 2 Pro",args.Contains("--bluetooth")?"藍牙":"USB 有線");
+                        var samples=new List<double>();
+                        for(int cycle=0;cycle<5;cycle++)
+                        {
+                            var timer=System.Diagnostics.Stopwatch.StartNew();
+                            input.Start(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!,"probe-input"));
+                            samples.Add(timer.Elapsed.TotalMilliseconds);
+                            input.Stop();
+                            File.WriteAllText(output,JsonSerializer.Serialize(samples));
+                        }
+                        return;
+                    }
                     if(args.Contains("--dualsense")) input.Select("PS5 DualSense","USB 有線");
                     input.Log += s => File.AppendAllText(output+".progress",s+Environment.NewLine);
                     long reports=0; var keys=new HashSet<string>(); var gate=new object(); int minLX=255,maxLX=0,minLY=255,maxLY=0;
@@ -217,7 +240,7 @@ public sealed partial class MainWindow : Window
             Close();
         };
         engine.Log += s => Dispatcher.BeginInvoke(new Action(()=>Log(s)));
-        engine.FrameReceived += s => { lock(observedGate) { if(s.PS)observedKeys.Add("PS");if(s.Share)observedKeys.Add("Create / Share");if(s.BLP)observedKeys.Add("GL");if(s.BRP)observedKeys.Add("GR");if(s.Switch2RawInputStatus.CButton)observedKeys.Add("C");if(s.Cross||s.Circle||s.Square||s.Triangle)observedKeys.Add("face"); } };
+        if(args.Contains("--hardware-live")) engine.FrameReceived += s => { lock(observedGate) { if(s.PS)observedKeys.Add("PS");if(s.Share)observedKeys.Add("Create / Share");if(s.BLP)observedKeys.Add("GL");if(s.BRP)observedKeys.Add("GR");if(s.Switch2RawInputStatus.CButton)observedKeys.Add("C");if(s.Cross||s.Circle||s.Square||s.Triangle)observedKeys.Add("face"); } };
         engine.Changed += s => Dispatcher.BeginInvoke(new Action(()=> { if(closing)return; UpdateConnectionSteps(s); phase=s.Phase; note=s.Detail; connected=s.OutputReady; Draw(); }));
         metrics.Tick += (_,_) =>
         {
@@ -225,14 +248,16 @@ public sealed partial class MainWindow : Window
             batteryIndicator?.Update(engine.Battery,engine.Charging,engine.HasInput);
             headerBadge?.Update(engine.HasInput,engine.HasOutput,phase=="尚未連接"?"等待連接":phase);
             connectionBadge?.Update(engine.HasInput,engine.HasOutput,phase);
-            if(inputStateText!=null) { var s=engine.LastFrame; inputStateText.Text=s==null || !engine.HasInput?UiText.Get("等待實體按鍵輸入"):preferences.Controller == "PS5 DualSense" ? $"L {s.LX},{s.LY} · R {s.RX},{s.RY}   PS {(s.PS?"●":"○")}  Create {(s.Share?"●":"○")}  L2 {s.L2}  R2 {s.R2}" : $"L {s.LX},{s.LY} · R {s.RX},{s.RY}   GL {(s.BLP?"●":"○")}  GR {(s.BRP?"●":"○")}  C {(s.Switch2RawInputStatus.CButton?"●":"○")}"; }
+            if(inputStateText!=null) { var s=engine.LastFrame; inputStateText.Text=s==null || !engine.HasInput?UiText.Get("等待實體按鍵輸入"):preferences.Controller != "Switch 2 Pro" ? $"L {s.LX},{s.LY} · R {s.RX},{s.RY}   PS {(s.PS?"●":"○")}  Create {(s.Share?"●":"○")}  L2 {s.L2}  R2 {s.R2}" : $"L {s.LX},{s.LY} · R {s.RX},{s.RY}   GL {(s.BLP?"●":"○")}  GR {(s.BRP?"●":"○")}  C {(s.Switch2RawInputStatus.CButton?"●":"○")}"; }
             if(hapticsText!=null) hapticsText.Text=UiText.Get(engine.HapticsStatus);
             if(motionText!=null) { var m=engine.LastFrame?.Motion; motionText.Text=UiText.Get(engine.HasInput && m!=null?$"角速度 °/s   P {m.angVelPitch:F2}   Y {m.angVelYaw:F2}   R {m.angVelRoll:F2}\n加速度 g   X {m.accelXG:F2}   Y {m.accelYG:F2}   Z {m.accelZG:F2}":"等待有效體感資料"); }
+            UpdateSticks();
             PublishReadings();
             var liveAt=Array.IndexOf(args,"--hardware-live");
             if(liveAt>=0 && liveAt+1<args.Length) { try { string[] keys;lock(observedGate)keys=observedKeys.ToArray(); ProfileStore.AtomicWrite(args[liveAt+1],JsonSerializer.Serialize(new{engine.Status,engine.Reports,engine.FeedbackReports,engine.Hertz,engine.HasInput,engine.HasOutput,engine.Battery,engine.Charging,engine.HapticsStatus,engine.HapticsStatistics,engine.NativeHdAvailable,engine.ActiveTransport,engine.InputStatistics,engine.OutputStatistics,Motion=engine.LastFrame?.Motion is {} motion?new{motion.angVelPitch,motion.angVelYaw,motion.angVelRoll,motion.accelXG,motion.accelYG,motion.accelZG}:null,engine.BluetoothStatus,engine.Candidates,engine.XboxState,Keys=keys})); } catch { } }
         };
         profilePolling.Tick+=(_,_)=> {if(preferences.AutoProfiles && !inspectingGame && !closing)_=ObserveGameProfile();};
+        if(!smoke && !args.Any(x=>x.StartsWith("--hardware")||x.StartsWith("--manual")))WatchPads();
         if(!smoke) {metrics.Start();profilePolling.Start();}
         StateChanged+=(_,_)=> {
             if(closing)return;
@@ -335,7 +360,7 @@ public sealed partial class MainWindow : Window
         style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Center));
         style.Setters.Add(new Setter(Control.CursorProperty, System.Windows.Input.Cursors.Hand));
         var template = new ControlTemplate(typeof(Button));
-        var border = new FrameworkElementFactory(typeof(Border));
+        var border = new FrameworkElementFactory(typeof(SmoothBorder));
         border.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
         border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
         border.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
@@ -369,7 +394,7 @@ public sealed partial class MainWindow : Window
     static StackPanel Column(params UIElement[] children) { var p = new StackPanel(); foreach (var c in children) p.Children.Add(c); return p; }
     static StackPanel Row(params UIElement[] children) { var p = new StackPanel { Orientation = Orientation.Horizontal }; foreach (var c in children) p.Children.Add(c); return p; }
     static void Space(FrameworkElement e, double bottom = 12) => e.Margin = new Thickness(0, 0, 0, bottom);
-    Border Card(UIElement child, Thickness? padding = null) => new() { Background = Brushes.White, BorderBrush = Brush(Line), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16), Padding = padding ?? new Thickness(22), Child = child };
+    Border Card(UIElement child, Thickness? padding = null) => new SmoothBorder { Background = Brushes.White, BorderBrush = Brush(Line), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16), Padding = padding ?? new Thickness(22), Child = child };
     Border Pill(string text, bool warning = false) => new() { Background = warning ? new SolidColorBrush(Color.FromRgb(251, 242, 218)) : Brush(Selected), CornerRadius = new CornerRadius(14), Padding = new Thickness(12, 5, 12, 5), Child = Text(text, 12) };
     ComboBox Combo(string[] values, string value, Action<string> changed)
     {
@@ -395,11 +420,16 @@ public sealed partial class MainWindow : Window
     string? sidebarLanguage;
     readonly List<(string Title, Border Icon, TextBlock Label)> navItems = new();
 
-    static Border LucideIcon(string name, Brush color, double size) => new()
+    internal static Border MaterialIcon(string name, Brush color, double size)
     {
-        Width=size, Height=size, Background=color, VerticalAlignment=VerticalAlignment.Center,
-        OpacityMask=new ImageBrush(new BitmapImage(new Uri($"pack://application:,,,/Icons/{name}.png")))
-    };
+        var file=Path.Combine(AppContext.BaseDirectory,"Web","material",name+".svg");
+        var svg=System.Xml.Linq.XElement.Load(file);
+        var geometry=PathGeometry.CreateFromGeometry(Geometry.Parse(svg.Elements().Single().Attribute("d")!.Value));
+        geometry.FillRule=FillRule.Nonzero;
+        var mask=new DrawingBrush(new GeometryDrawing(Brushes.White,null,geometry)){
+            ViewboxUnits=BrushMappingMode.Absolute,Viewbox=new Rect(0,-960,960,960)};
+        return new Border {Width=size,Height=size,Background=color,OpacityMask=mask,VerticalAlignment=VerticalAlignment.Center};
+    }
 
     void BuildSidebar()
     {
@@ -408,17 +438,17 @@ public sealed partial class MainWindow : Window
         sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         sidebar.RowDefinitions.Add(new RowDefinition());
         sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var logo = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(10), Background = Brush(Accent), Margin = new Thickness(0, 0, 9, 0), Child = LucideIcon("gamepad-2", Brushes.White, 26) };
+        var logo = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(10), Background = Brush(Accent), Margin = new Thickness(0, 0, 9, 0), Child = MaterialIcon("sports_esports", Brushes.White, 26) };
         sidebar.Children.Add(Row(logo, Column(Text("Controller", 15, true), Text("Hub", 15, true))));
         var nav = new StackPanel { Margin = new Thickness(0, 42, 0, 0) };
-        var glyphs = new[] { "gamepad-2", "activity", "git-pull-request", "sliders-horizontal", "folders", "settings" };
+        var glyphs = new[] { "sports_esports", "vibration", "account_tree", "tune", "folder_open", "settings" };
         var titles = new[] { "手柄", "震動", "背鍵 / C 鍵", "體感與進階", "遊戲配置", "診斷與設定" };
         for (int i = 0; i < titles.Length; i++)
         {
             var title = titles[i]; bool active = page == title;
-            var icon = LucideIcon(glyphs[i], Brush(active ? Accent : Muted), 18);
+            var icon = MaterialIcon(glyphs[i], Brush(active ? Accent : Muted), 21);
             icon.Margin = new Thickness(0, 0, 11, 0);
-            var label = Text(title, 13, active); label.Foreground = Brush(active ? Accent : Muted);
+            var label = Text(title=="背鍵 / C 鍵"?"按鍵映射":title, 13, active); label.Foreground = Brush(active ? Accent : Muted);
             var tab = Button("", () => { if (page == title) return; page = title; note = ""; Draw();  }, id: "nav-" + title);
             System.Windows.Automation.AutomationProperties.SetName(tab,UiText.Get(title));
             tab.Content = Row(icon, label); tab.Background = Brushes.Transparent; var navStyle = new Style(typeof(Button), (Style)Resources[typeof(Button)]); navStyle.Setters.Add(new Setter(Control.BorderBrushProperty, Brushes.Transparent)); tab.Style = navStyle;
@@ -468,6 +498,7 @@ public sealed partial class MainWindow : Window
         FontFamily = UiText.Font;
         tray?.ApplyLanguage();
         Language = System.Windows.Markup.XmlLanguage.GetLanguage(UiText.Current);
+        stickStats=stickValues=null;stickPads=null;stickCoordinates=null;
         frequencyText=null;batteryIndicator=null;inputStateText=null;headerBadge=null;connectionBadge=null;motionText=null;hapticsText=null;
         if (shell.ColumnDefinitions.Count == 0)
         {
@@ -496,8 +527,9 @@ public sealed partial class MainWindow : Window
         }
         header.Children.Add(desktopMode && page=="手柄" ? heading : Column(heading, subtitle));
         var badge = headerBadge = new ConnectionBadge(); badge.Update(engine.HasInput,engine.HasOutput,"等待連接"); badge.VerticalAlignment = VerticalAlignment.Top; Grid.SetColumn(badge, 1); header.Children.Add(badge); main.Children.Add(header);
+        metrics.Interval=TimeSpan.FromMilliseconds(page=="體感與進階"?50:250);
         UIElement content = page switch { "震動" => RumblePage(), "背鍵 / C 鍵" => MappingPage(), "遊戲配置" => ProfilesPage(), "診斷與設定" => DiagnosticsPage(), "體感與進階" => AdvancedPage(), _ => HomePage() };
-        var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 3, 0) }; Grid.SetRow(scroll, 1); main.Children.Add(scroll);
+        var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 3, 0), PanningMode=PanningMode.VerticalOnly }; Grid.SetRow(scroll, 1); main.Children.Add(scroll);
         var footer = new Grid { Margin = new Thickness(0, 16, 0, 0) }; footer.ColumnDefinitions.Add(new ColumnDefinition()); footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         footer.Children.Add(Text(string.IsNullOrEmpty(note) ? "設定保存在本機；修改輸出模式會停止當前連接。" : note, 11, muted: true)); var f = Text("ControllerHub", 10, muted: true); Grid.SetColumn(f, 1); footer.Children.Add(f); Grid.SetRow(footer, 2);
         if (!desktopMode && page!="手柄") main.Children.Add(footer);
@@ -519,11 +551,15 @@ public sealed partial class MainWindow : Window
         var workspace = new Grid(); workspace.ColumnDefinitions.Add(new ColumnDefinition()); workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(260) });
         var device = new Grid { Margin = new Thickness(0, 0, 25, 0) }; device.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); device.RowDefinitions.Add(new RowDefinition { Height = new GridLength(Height <= 760 ? 145 : 250) }); device.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var deviceHeader = new Grid(); deviceHeader.ColumnDefinitions.Add(new ColumnDefinition()); deviceHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var deviceName = Text(preferences.Controller, 23, true); var modelHint = Text(preferences.Controller == "Switch 2 Pro" ? "NINTENDO  /  PRO CONTROLLER" : "SONY  /  DUALSENSE", 10, muted: true); modelHint.Margin = new Thickness(0, 6, 0, 0); deviceHeader.Children.Add(desktopMode ? deviceName : Column(deviceName, modelHint));
-        var selector = Combo(new[] { "Switch 2 Pro", "PS5 DualSense" }, preferences.Controller, value => { CancelConnection(false); preferences.Controller = value; Save(); Draw(); }); selector.Width = 145; selector.Height = 38;
+        var deviceName = Text(preferences.Controller, 23, true); var modelHint = Text(preferences.Controller switch {"Switch 2 Pro" or PadCatalog.Pro=>"NINTENDO",PadCatalog.DS4 or PadCatalog.Edge or "PS5 DualSense"=>"SONY",_=>"WINDOWS GAMEPAD"}, 10, muted: true); modelHint.Margin = new Thickness(0, 6, 0, 0); deviceHeader.Children.Add(desktopMode ? deviceName : Column(deviceName, modelHint));
+        var selector = Combo(["自動識別",..PadCatalog.Models],preferences.DetectPad?"自動識別":preferences.Controller,value=>{
+            preferences.DetectPad=value=="自動識別";
+            if(!preferences.DetectPad)preferences.Controller=value;
+            Save();Draw();if(preferences.DetectPad)_=DetectPads();
+        });selector.IsEnabled=connection==null; selector.Width = 195; selector.Height = 38;
         // On compact windows the selector moves below the name rather than squeezing it.
         var titleGroup = Column(deviceHeader, selector); selector.HorizontalAlignment = HorizontalAlignment.Left; selector.Margin = new Thickness(0, 13, 0, 0); device.Children.Add(titleGroup);
-        var art = new ControllerDrawing(preferences.Controller == "PS5 DualSense") { Margin = new Thickness(8, 10, 8, 0), ToolTip = UiText.Get(preferences.Controller == "PS5 DualSense" ? "DualSense 圖示：Al. Lopez / Gamepad Asset Pack" : "Switch 2 Pro 圖示：NS2ProCon") }; Grid.SetRow(art, 1); device.Children.Add(art);
+        var art = new ControllerDrawing(preferences.Controller) { Margin = new Thickness(8, 10, 8, 0), ToolTip=preferences.Controller }; Grid.SetRow(art, 1); device.Children.Add(art);
         var stats = new UniformGrid { Columns = 3, Margin = new Thickness(0, 8, 0, 0) };
         frequencyText=Text(engine.HasInput?$"{engine.Hertz:0} Hz":"— Hz",17,true);
         batteryIndicator=new BatteryIndicator { Margin=new Thickness(0,6,0,0) }; batteryIndicator.Update(engine.Battery,engine.Charging,engine.HasInput);
@@ -533,16 +569,26 @@ public sealed partial class MainWindow : Window
         stats.Children.Add(Column(Text("手柄電量",11,muted:true),batteryIndicator));
         stats.Children.Add(Column(Text("裝置狀態",11,muted:true),deviceState)); inputStateText=Text("等待實體按鍵輸入",11,muted:true); inputStateText.Margin=new Thickness(0,12,0,0); Grid.SetRow(stats, 2); device.Children.Add(Column(stats,inputStateText)); Grid.SetRow(device.Children[^1],2); workspace.Children.Add(device);
         var connectionPanel = new StackPanel { Margin = new Thickness(24, 2, 0, 0) }; connectionPanel.Children.Add(Text("建立連接", 17, true)); var connHint = Text(engine.HasInput && engine.HasOutput ? "手柄已連接，可開始遊戲。" : engine.HasInput ? "實體輸入已連接，可測試按鍵與震動。" : phase=="等待手柄重連" ? "關聯已完成。現在短按 Home 喚醒。" : preferences.Transport == "USB 有線" ? (preferences.Controller=="Switch 2 Pro"?"接上資料線後短按 Home 喚醒，勿按 SYNC。":"接上資料線後短按 PS 喚醒。") : preferences.Controller == "Switch 2 Pro" ? "已關聯請按 Home；首次配對長按 SYNC。" : "先在 Windows 配對；已配對請按 PS 喚醒。", 12, muted: true); connHint.Margin = new Thickness(0, 8, 0, 16); if (!string.IsNullOrWhiteSpace(note) && note!="選擇手柄與連接方式。") connHint.Text=UiText.Get(note);
+        if(connection==null && (string.IsNullOrEmpty(note) || note=="選擇手柄與連接方式。") && preferences.Controller is not ("Switch 2 Pro" or "PS5 DualSense"))
+            connHint.Text=UiText.Get("請先透過 USB 或 Windows 藍牙連接手柄。");
         connHint.Tag="connection-hint";
         connectionPanel.Children.Add(connHint);
-        var transport = Combo(new[] { "藍牙", "USB 有線" }, preferences.Transport, value => { CancelConnection(false); preferences.Transport = value; Save(); Draw(); }); transport.IsEnabled = connection == null; Space(transport, 22); connectionPanel.Children.Add(transport);
+        var transport = Combo(PadCatalog.WindowsPad(preferences.Controller)?new[]{"Windows Gamepad"}:new[] { "藍牙", "USB 有線" }, preferences.Transport, value => { CancelConnection(false); preferences.Transport = value; Save(); Draw(); }); transport.IsEnabled = connection == null && !PadCatalog.WindowsPad(preferences.Controller); Space(transport, 22); connectionPanel.Children.Add(transport);
         connectionPanel.Children.Add(BuildConnectionSteps());
         var status = connectionBadge = new ConnectionBadge(); status.Update(engine.HasInput,engine.HasOutput,phase); status.HorizontalAlignment = HorizontalAlignment.Left; status.Margin = new Thickness(0, 8, 0, 17); connectionPanel.Children.Add(status);
-        connectionPanel.Children.Add(Button(connection != null ? "取消 / 中斷連接" : "連接手柄  →", () => { if (connection != null) { CancelConnection(true); Draw(); } else _ = ConnectReal(); }, true, "connect"));
+        if(connection==null && engine.CanRetryCleanup)
+        {
+            connHint.Text=UiText.Get("請重試釋放，若仍失敗請重新啟動程式。");
+            var retry=Button(releasing ? "正在中斷" : "重試釋放", RetryRelease, true, "retry-release");
+            retry.IsEnabled=!releasing;
+            connectionPanel.Children.Add(retry);
+        }
+        else
+            connectionPanel.Children.Add(Button(connection != null ? "取消 / 中斷連接" : "連接手柄  →", () => { if (connection != null) { CancelConnection(true); Draw(); } else _ = ConnectReal(); }, true, "connect"));
         var inputOnly=Button("僅測試實體輸入",()=>{ if(connection==null) _=ConnectReal(true); }); inputOnly.Margin=new Thickness(0,8,0,0); connectionPanel.Children.Add(inputOnly);
         var separate = new Border { BorderBrush = Brush(Line), BorderThickness = new Thickness(1, 0, 0, 0), Child = connectionPanel }; Grid.SetColumn(separate, 1); workspace.Children.Add(separate);
         var hero = Card(workspace, new Thickness(25)); Space(hero, 25); root.Children.Add(hero);
-        var row = new Grid(); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); row.Children.Add(Text("輸出模式", 17, true)); var n = Text(engine.HasOutput?"虛擬手柄已建立":"需要 USB/IP 驅動", 11, muted: true); Grid.SetColumn(n, 1); row.Children.Add(n); Space(row, 12); root.Children.Add(row);
+        var row = new Grid(); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); row.Children.Add(Text("輸出模式", 17, true)); var n = Text(engine.HasOutput?"虛擬手柄已建立":preferences.OutputEngine, 11, muted: true); Grid.SetColumn(n, 1); row.Children.Add(n); Space(row, 12); root.Children.Add(row);
         var modes = new UniformGrid { Columns = 4 }; var descriptions = new Dictionary<string, string> { ["Steam / Pro2"] = "Steam 輸入配置", ["Pro1"] = "一代 Pro 兼容", ["Xbox"] = "一般 PC 遊戲", ["PS5"] = "依遊戲支援" };
         foreach (var name in descriptions.Keys)
         {
@@ -612,10 +658,18 @@ public sealed partial class MainWindow : Window
         panel.Tag=steps;return panel;
     }
 
+    bool releasing;
+    async void RetryRelease()
+    {
+        if(releasing || connection!=null || closing) return;
+        releasing=true;
+        try { Draw(); await engine.RetryCleanup(); }
+        finally { releasing=false; if(!closing) Draw(); }
+    }
     async Task ConnectReal(bool inputOnly=false)
     {
         if(args.Contains("--smoke")) { await ConnectDemo(); return; }
-        if(connection!=null) return;
+        if(connection!=null || releasing || engine.CanRetryCleanup) return;
         try { Validate(preferences); } catch(Exception ex) { note=ex.Message; Draw(); return; }
         lock(observedGate) observedKeys.Clear();
         testingInputOnly=inputOnly; confirmedSteps=0;
@@ -652,7 +706,7 @@ public sealed partial class MainWindow : Window
         bool manual=args.Contains("--manual-haptics");
         var grid = new Grid(); grid.ColumnDefinitions.Add(new()); grid.ColumnDefinitions.Add(new() { Width = new GridLength(270) });
         var left = new StackPanel(); left.Children.Add(Text("震動強度", 20, true)); var help = Text("調整震動強度，確認手柄回饋。", 13, muted: true); help.Margin = new Thickness(0, 8, 0, 20); left.Children.Add(help);
-        left.Children.Add(new ControllerDrawing(preferences.Controller == "PS5 DualSense") { Height = 225 });
+        left.Children.Add(new ControllerDrawing(preferences.Controller) { Height = 225 });
         var value = Text($"震動強度   {preferences.Rumble:0}%", 17, true); Space(value); left.Children.Add(value);
         var slider = new Slider { Minimum = 0, Maximum = 100, Value = preferences.Rumble, TickFrequency = 5, IsSnapToTickEnabled = true, Margin = new Thickness(0, 5, 0, 20) };
         slider.IsEnabled=!manual;
@@ -674,14 +728,14 @@ public sealed partial class MainWindow : Window
             catch(Exception e){note=e.Message;if(manual)Environment.ExitCode=1;}
             finally {gameHapticsTesting=false;if(manual)Close();else Draw();}
         },primary:manual);hdGame.IsEnabled=engine.HasOutput && preferences.Output=="PS5" && !gameHapticsTesting;Space(hdGame,12);test.Children.Add(hdGame);
-        var triggers=Button("測試扳機阻力（1.5 秒）",async ()=> {try {await engine.TestTriggers();note="扳機測試結束，已釋放測試效果。";}catch(Exception e){note=e.Message;}Draw();}); triggers.IsEnabled=!manual && engine.HasInput && preferences.Controller=="PS5 DualSense"; Space(triggers,20); test.Children.Add(triggers);
+        var triggers=Button("測試扳機阻力（1.5 秒）",async ()=> {try {await engine.TestTriggers();note="扳機測試結束，已釋放測試效果。";}catch(Exception e){note=e.Message;}Draw();}); triggers.IsEnabled=!manual && engine.HasInput && preferences.Controller is ("PS5 DualSense" or PadCatalog.Edge); Space(triggers,20); test.Children.Add(triggers);
         test.Children.Add(Text("功能狀態", 13, true)); foreach (var s in new[] { "普通震動      已接入，可測試", "HD 震動        已接入，待實機", "自適應扳機    PS5 模式待實機" }) { var t = Text(s, 13, muted: true); t.Margin = new Thickness(0, 12, 0, 0); test.Children.Add(t); }
         var right = Card(test); Grid.SetColumn(right, 1); grid.Children.Add(right); return grid;
     }
 
     UIElement MappingPage()
     {
-        if (preferences.Controller == "PS5 DualSense") return Card(Column(Text("這款手柄沒有背鍵", 25, true), new ControllerDrawing(true) { Height = 240 }, Text("普通 DualSense 沒有 GL / GR 和 C 鍵。請在手柄頁切換至 Switch 2 Pro。", 14, muted: true), Button("選擇 Switch 2 Pro", () => { preferences.Controller = "Switch 2 Pro"; Save(); Draw(); }, true)));
+        if(preferences.Controller!="Switch 2 Pro")return StandardMapping();
         var grid = new Grid(); grid.ColumnDefinitions.Add(new()); grid.ColumnDefinitions.Add(new() { Width = new GridLength(270) });
         var left = new StackPanel(); left.Children.Add(Text("Switch 2 Pro", 22, true)); var caption = Text("先選按鍵，再設定它在遊戲中的動作。", 13, muted: true); caption.Margin = new Thickness(0, 8, 0, 10); left.Children.Add(caption);
         left.Children.Add(new ControllerDrawing(false) { Height = 280, Rear = true });
@@ -692,7 +746,7 @@ public sealed partial class MainWindow : Window
         editor.Children.Add(Combo(new[] { "不映射", "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "左搖桿按下", "右搖桿按下", "A + B", "L + R" }, selected, s => { if (selectedKey == "GL") preferences.GL = s; else if (selectedKey == "GR") preferences.GR = s; else preferences.C = s; }));
         var description = Text("儲存後立即套用於虛擬輸出。A／B／X／Y 使用 Nintendo 鍵位名稱；設定保存在電腦。", 13, muted: true); description.Margin = new Thickness(0, 16, 0, 22); editor.Children.Add(description); editor.Children.Add(Button("儲存按鍵設定", () => { Save(); Draw(); }, true, "save-mapping"));
         var reset = Button("恢復這個按鍵", () => { if (selectedKey == "GL") preferences.GL = "B"; else if (selectedKey == "GR") preferences.GR = "A"; else preferences.C = "不映射"; Save(); Draw(); }); reset.Margin = new Thickness(0, 10, 0, 0); editor.Children.Add(reset);
-        var rc = Card(editor); Grid.SetColumn(rc, 1); grid.Children.Add(rc); return grid;
+        var rc = Card(editor); Grid.SetColumn(rc, 1); grid.Children.Add(rc); return Column(grid,StandardMapping());
     }
 
     CheckBox Toggle(string label,bool initial,Action<bool> change)
@@ -716,8 +770,9 @@ public sealed partial class MainWindow : Window
     UIElement AdvancedPage()
     {
         var root=new StackPanel();
+        var sticks=StickCard();Space(sticks,16);root.Children.Add(sticks);
         var motion=Column(Text("體感與靜置校準",20,true));
-        motion.Children.Add(Text("PS5、Pro1 與 Pro2 可轉發體感；Xbox XInput 沒有體感通道。",13,muted:true));
+        motion.Children.Add(Text("Xbox 不支援體感。Pro1 / Pro2 體感請使用 VIIPER。",13,muted:true));
         motion.Children.Add(Toggle("轉發陀螺儀與加速度",preferences.MotionEnabled,v=>{preferences.MotionEnabled=v;Save();}));
         motionText=Text("等待有效體感資料",13,muted:true); Space(motionText,12); motion.Children.Add(motionText);
         motion.Children.Add(Button("靜置校準（約 2 秒）",async ()=> {try {note="請保持手柄平放靜止。";var b=await engine.CalibrateMotion();preferences.GyroBiasPitch=b.Pitch;preferences.GyroBiasYaw=b.Yaw;preferences.GyroBiasRoll=b.Roll;preferences.GyroCalibrationController=preferences.Controller;preferences.GyroCalibratedAt=DateTimeOffset.Now;Save();note="體感靜態偏差已儲存。";}catch(Exception e){note=e.Message;}Draw();}));
@@ -765,7 +820,22 @@ public sealed partial class MainWindow : Window
             else {note="找不到 HidHide 設定程式，請先完成安裝。";Draw();}
         }catch(Exception e){note="無法開啟 HidHide 設定："+e.Message;Draw();}});open.Margin=new Thickness(0,8,0,0);hiding.Children.Add(open);
         hiding.Children.Add(Text("首次使用需在 HidHide 設定中啟用裝置隱藏。僅管理本次實體手柄，連接停止時還原；不隱藏虛擬輸出。",12,muted:true));
-        var hidCard=Card(hiding);hidCard.Margin=new Thickness(0,16,0,0);root.Children.Add(hidCard);return root;
+        var hidCard=Card(hiding);hidCard.Margin=new Thickness(0,16,0,0);root.Children.Add(hidCard);
+        if(!desktopMode && Width<960)return root;
+        var cards=root.Children.Cast<FrameworkElement>().ToArray();
+        root.Children.Clear();
+        var columns=new Grid {Tag="advanced"};
+        columns.ColumnDefinitions.Add(new());columns.ColumnDefinitions.Add(new());
+        for(int side=0;side<2;side++)
+        {
+            var stack=new StackPanel {Margin=desktopMode?new Thickness():new Thickness(side*7,0,(1-side)*7,0)};
+            foreach(int i in side==0?new[]{0,2,4}:new[]{1,3,5})
+            {
+                Space(cards[i],14);stack.Children.Add(cards[i]);
+            }
+            Grid.SetColumn(stack,side);columns.Children.Add(stack);
+        }
+        return columns;
     }
 
     UIElement ProfilesPage()
@@ -775,7 +845,7 @@ public sealed partial class MainWindow : Window
         foreach (var p in profiles)
         {
             var row = new Grid(); row.ColumnDefinitions.Add(new()); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); var stored=savedProfiles.First(s=>s.Name==p); row.Children.Add(Column(Text(p, 17, true), Text($"{stored.Settings.Controller} → {stored.Settings.Output} · GL {stored.Settings.GL} / GR {stored.Settings.GR}", 13, muted: true)));
-            var b = Button(selectedProfile == p ? "重新套用" : "套用配置", () => { CancelConnection(false); selectedProfile = p; var auto=preferences.AutoProfiles; var language=preferences.Language; preferences=ProfileStore.Copy(stored.Settings); preferences.Language=language; preferences.AutoProfiles=auto; if(automaticProfile!=null)beforeGame=null; Save(); note="已套用「"+p+"」。請重新連接手柄。"; Draw(); }, selectedProfile == p, "profile-" + p); Grid.SetColumn(b, 1); row.Children.Add(b); var card = Card(row); Space(card); root.Children.Add(card);
+            var b = Button(selectedProfile == p ? "重新套用" : "套用配置", () => { CancelConnection(false); selectedProfile = p; var auto=preferences.AutoProfiles; var language=preferences.Language; var xboxEngine=preferences.OutputEngine; preferences=ProfileStore.Copy(stored.Settings); preferences.Language=language; preferences.OutputEngine=xboxEngine; preferences.AutoProfiles=auto; if(automaticProfile!=null)beforeGame=null; Save(); note="已套用「"+p+"」。請重新連接手柄。"; Draw(); }, selectedProfile == p, "profile-" + p); Grid.SetColumn(b, 1); row.Children.Add(b); var card = Card(row); Space(card); root.Children.Add(card);
         }
         var tools = new StackPanel();
         var bindings=Row(Button("綁定遊戲 EXE…",()=> {
@@ -786,7 +856,7 @@ public sealed partial class MainWindow : Window
         if(savedProfiles.FirstOrDefault(p=>p.Name==selectedProfile)?.ExecutablePath is {} game) tools.Children.Add(Text("綁定遊戲："+Path.GetFileName(game),12,muted:true));
         var name=new TextBox { Text=selectedProfile??UiText.Get("新配置"),Padding=new Thickness(10),Margin=new Thickness(0,8,0,8) }; tools.Children.Add(name);
         tools.Children.Add(Button("將目前設定儲存為此配置",()=> { try { var n=name.Text.Trim(); if(n.Length==0 || n.Length>60) throw new Exception("配置名稱請輸入 1 至 60 個字。"); var old=savedProfiles.FirstOrDefault(p=>p.Name==n); savedProfiles.RemoveAll(p=>p.Name==n); savedProfiles.Add(new(n,ProfileStore.Copy(preferences),old?.ExecutablePath)); profileStore.Save(savedProfiles); profiles.Clear(); profiles.AddRange(savedProfiles.Select(p=>p.Name)); selectedProfile=n; note="配置已儲存。"; } catch(Exception e) { note=e.Message; } Draw(); },true));
-        var actions=Row(Button("匯出目前設定…",()=> { var d=new Microsoft.Win32.SaveFileDialog {FileName="controller-profile.json",Filter=UiText.Get("配置|*.json")}; if(d.ShowDialog(this)==true) { try { File.WriteAllText(d.FileName,JsonSerializer.Serialize(preferences,new JsonSerializerOptions {WriteIndented=true})); } catch(Exception e) {note=e.Message;} } }),Button("匯入設定…",()=> { var d=new Microsoft.Win32.OpenFileDialog {Filter=UiText.Get("配置|*.json")}; if(d.ShowDialog(this)==true) { try { var p=JsonSerializer.Deserialize<Preferences>(File.ReadAllText(d.FileName)) ?? throw new Exception("配置內容無效。"); Validate(p); CancelConnection(false); p.Language=preferences.Language; preferences=p; Save(); } catch(Exception e) {note=e.Message;} Draw(); } })); actions.Margin=new Thickness(0,12,0,0); tools.Children.Add(actions); root.Children.Add(Card(tools)); return root;
+        var actions=Row(Button("匯出目前設定…",()=> { var d=new Microsoft.Win32.SaveFileDialog {FileName="controller-profile.json",Filter=UiText.Get("配置|*.json")}; if(d.ShowDialog(this)==true) { try { File.WriteAllText(d.FileName,JsonSerializer.Serialize(preferences,new JsonSerializerOptions {WriteIndented=true})); } catch(Exception e) {note=e.Message;} } }),Button("匯入設定…",()=> { var d=new Microsoft.Win32.OpenFileDialog {Filter=UiText.Get("配置|*.json")}; if(d.ShowDialog(this)==true) { try { var p=JsonSerializer.Deserialize<Preferences>(File.ReadAllText(d.FileName)) ?? throw new Exception("配置內容無效。"); Validate(p); CancelConnection(false); p.Language=preferences.Language; p.OutputEngine=preferences.OutputEngine; preferences=p; Save(); } catch(Exception e) {note=e.Message;} Draw(); } })); actions.Margin=new Thickness(0,12,0,0); tools.Children.Add(actions); root.Children.Add(Card(tools)); return root;
     }
 
     async Task ObserveGameProfile()
@@ -815,7 +885,7 @@ public sealed partial class MainWindow : Window
             var until=DateTime.UtcNow.AddSeconds(12);
             while(connection!=null && DateTime.UtcNow<until && !closing) await Task.Delay(50);
             if(connection!=null || closing) {note="上一個連接仍在釋放，請手動套用配置。";return;}
-            next.Language=preferences.Language;preferences=next;Save();Log(automaticProfile==null?"遊戲已退出，還原先前設定。":"遊戲配置已自動套用："+automaticProfile);Draw();
+            next.Language=preferences.Language;next.OutputEngine=preferences.OutputEngine;preferences=next;Save();Log(automaticProfile==null?"遊戲已退出，還原先前設定。":"遊戲配置已自動套用："+automaticProfile);Draw();
             if(resume) _=ConnectReal();
         }
         catch(Exception e) {Log("遊戲配置："+e.Message);}
@@ -837,16 +907,26 @@ public sealed partial class MainWindow : Window
         var languageRow = new Grid(); languageRow.ColumnDefinitions.Add(new()); languageRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         languageRow.Children.Add(languageLabel); Grid.SetColumn(languageChoice, 1); languageRow.Children.Add(languageChoice);
         var languageCard = Card(languageRow, new Thickness(20, 16, 20, 16)); Space(languageCard, 18); root.Children.Add(languageCard);
+        var engineChoice=Combo(new[]{"HIDMaestro","VIIPER"},preferences.OutputEngine,value=>{
+            if(value==preferences.OutputEngine)return;
+            preferences.OutputEngine=value; Save(); Draw();
+        });
+        engineChoice.Tag="output-engine"; engineChoice.Width=220; engineChoice.Height=38;
+        System.Windows.Automation.AutomationProperties.SetName(engineChoice,UiText.Get("虛擬輸出引擎"));
+        var engineChoiceRow=new Grid(); engineChoiceRow.ColumnDefinitions.Add(new()); engineChoiceRow.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        engineChoiceRow.Children.Add(Column(Text("虛擬輸出引擎",17,true),Text("下次連接生效。首次使用需管理員確認。PS5 音訊觸覺或 Pro1 / Pro2 體感請選 VIIPER。",12,muted:true)));
+        Grid.SetColumn(engineChoice,1);engineChoiceRow.Children.Add(engineChoice);
+        var engineChoiceCard=Card(engineChoiceRow,new Thickness(20,16,20,16));Space(engineChoiceCard,18);root.Children.Add(engineChoiceCard);
         root.Children.Add(Text("連接診斷", 20, true)); var intro = Text($"實體輸入：{(engine.HasInput?"有報告":"未連接")}　虛擬輸出：{(engine.HasOutput?"已建立":"未建立")}　累計報告：{engine.Reports}", 13, muted: true); intro.Margin = new Thickness(0, 8, 0, 20); root.Children.Add(intro);
         var grid = new Grid(); grid.ColumnDefinitions.Add(new()); grid.ColumnDefinitions.Add(new() { Width = new GridLength(260) });
-        var items = Column(Text("連接記錄", 17, true)); var log = new TextBox { Text = string.Join(Environment.NewLine + Environment.NewLine, logs.Select(UiText.Get)), IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Height = 270, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Brush(Muted), FontFamily = FontFamily, FontSize = 13, Margin = new Thickness(0, 14, 0, 14) }; items.Children.Add(log);
+        var items = Column(Text("連接記錄", 17, true)); var log = new TextBox { Text = string.Join(Environment.NewLine + Environment.NewLine, logs.Select(UiText.Get)), IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Height = 270, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Brush(Muted), FontFamily = FontFamily, FontSize = 13, Margin = new Thickness(0, 14, 0, 14) }; items.Children.Add(log);
         items.Children.Add(Button("預覽與匯出診斷…", ShowDiagnosticPreview, id: "preview-diagnostics")); var l = Card(items); l.Margin = new Thickness(0, 0, 16, 0); grid.Children.Add(l);
         var settings = Column(Text("後端與驅動", 17, true)); var backend = Text($"VIIPER：隨程式附帶\nUSB/IP：{(Processes.FindUsbip()==null?"未找到，請安裝":"已找到，等待檢測")}",13,muted:true); backend.Margin=new Thickness(0,16,0,16); settings.Children.Add(backend);
         settings.Children.Add(Button("檢測 USB/IP 驅動",async ()=> { try {var exe=Processes.FindUsbip()??throw new Exception("找不到 usbip.exe。"); using var timeout=new CancellationTokenSource(6000); await Processes.Run(exe,new[]{"port"},timeout.Token); note="USB/IP 命令與驅動檢測成功。";} catch(Exception e){note=e.Message;} Log(note); Draw(); }));
         var install=Button("安裝 USB/IP…",async ()=> { try { using var process=BackendFiles.InstallUsbip(); if(process!=null) await process.WaitForExitAsync(); note="安裝程式已關閉；請檢測驅動，並按安裝程式提示重啟。"; } catch(Exception e) {note=e.Message;} Draw(); }); install.Margin=new Thickness(0,8,0,12); settings.Children.Add(install);
         settings.Children.Add(Button("選擇 usbip.exe…",()=> {var d=new Microsoft.Win32.OpenFileDialog{Filter="usbip.exe|usbip.exe"}; if(d.ShowDialog(this)==true) { Processes.UsbipOverride=d.FileName; note="本次工作階段使用指定的 USB/IP。"; Draw(); }}));
         var windows=Button("Windows 藍牙設定",()=>Processes.Open("ms-settings:bluetooth")); windows.Margin=new Thickness(0,12,0,12); settings.Children.Add(windows);
-        settings.Children.Add(Text("安裝驅動會顯示 Windows 權限提示。若遊戲同時讀到實體與虛擬手柄，可用 HidHide 或 Steam Input 管理可見性。",12,muted:true)); var credits = Text("輸入 DS4Windows · GPL-3.0+\n輸出 PRO2 / VIIPER\n手柄圖 NS2ProCon / Al. Lopez · MIT",11,muted:true); credits.Margin=new Thickness(0,16,0,0); settings.Children.Add(credits); var r=Card(settings); Grid.SetColumn(r,1); grid.Children.Add(r); root.Children.Add(grid); return root;
+        settings.Children.Add(Text("安裝驅動會顯示 Windows 權限提示。若遊戲同時讀到實體與虛擬手柄，可用 HidHide 或 Steam Input 管理可見性。",12,muted:true)); var credits = Text("輸入 DS4Windows · GPL-3.0+\n輸出 HIDMaestro / PRO2 / VIIPER\n手柄圖 NS2ProCon / Al. Lopez · MIT",11,muted:true); credits.Margin=new Thickness(0,16,0,0); settings.Children.Add(credits); var r=Card(settings); Grid.SetColumn(r,1); grid.Children.Add(r); root.Children.Add(grid); return root;
     }
 
     void ShowDiagnosticPreview()
@@ -859,7 +939,7 @@ public sealed partial class MainWindow : Window
             var dialog=new Microsoft.Win32.SaveFileDialog { FileName="ControllerHub-diagnostics.json", Filter=UiText.Get("診斷報告|*.json") };
             if(dialog.ShowDialog(preview)==true) { try { File.WriteAllText(dialog.FileName,report); note="診斷報告已匯出。"; preview.Close(); } catch(Exception e) { MessageBox.Show(preview,UiText.Get(e.Message),UiText.Get("儲存失敗")); } }
         },true); save.Margin=new Thickness(0,12,0,0); DockPanel.SetDock(save,Dock.Bottom); layout.Children.Add(save);
-        layout.Children.Add(new TextBox { Text=report, IsReadOnly=true, FontFamily=new FontFamily("Consolas"), FontSize=12, TextWrapping=TextWrapping.Wrap, VerticalScrollBarVisibility=ScrollBarVisibility.Auto, Padding=new Thickness(12) });
+        layout.Children.Add(new TextBox { Text=report, IsReadOnly=true, FontFamily=new FontFamily("Consolas"), FontSize=12, TextWrapping=TextWrapping.Wrap, VerticalScrollBarVisibility=ScrollBarVisibility.Hidden, Padding=new Thickness(12) });
         preview.Content=new Border { Background=Brush(Canvas), Child=layout }; preview.ShowDialog(); Draw();
     }
 
@@ -879,6 +959,75 @@ public sealed partial class MainWindow : Window
     async Task Smoke(string output)
     {
         Directory.CreateDirectory(output); await Settle();
+        if(args.Contains("--webview"))
+        {
+            for(int i=0;!pageReady && i<150;i++)await Task.Delay(100);
+            if(web==null || !pageReady)throw new Exception("WebView2 not ready");
+            await web.ExecuteScriptAsync("document.querySelectorAll('nav button')[5].click()");
+            if(preferences.OutputEngine!="HIDMaestro")throw new Exception("Unexpected output default");
+            foreach(var value in new[]{"VIIPER","HIDMaestro"})
+            {
+                bool changed=false;
+                for(int i=0;i<50 && !changed;i++)
+                {
+                    await Task.Delay(100);
+                    changed=await web.ExecuteScriptAsync("(()=>{const s=[...document.querySelectorAll('select')].find(x=>x.options[0]?.text==='HIDMaestro');if(!s)return false;s.value='"+value+"';s.dispatchEvent(new Event('change'));return true})()")=="true";
+                }
+                for(int i=0;i<50 && preferences.OutputEngine!=value;i++)await Task.Delay(100);
+                if(!changed || preferences.OutputEngine!=value || ProfileStore.LoadPreferences(preferencesPath,out var warning).OutputEngine!=value || warning!=null)
+                    throw new Exception("Xbox engine preference failed: "+value);
+            }
+            await Settle();
+            using var file=File.Create(Path.Combine(output,"settings.png"));
+            await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,file);
+            await web.ExecuteScriptAsync("document.querySelectorAll('nav button')[3].click()");
+            for(int i=0;i<50 && stickPads==null;i++)await Task.Delay(100);
+            await Settle();
+            if(await web.ExecuteScriptAsync("document.querySelectorAll('.sticks i').length")!="2")throw new Exception("Missing stick monitors");
+            using var sticks=File.Create(Path.Combine(output,"sticks.png"));
+            await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,sticks);
+            await web.ExecuteScriptAsync("document.querySelectorAll('nav button')[0].click()");
+            await Settle();
+            await web.ExecuteScriptAsync("document.querySelector('main select').click()");
+            await Task.Delay(220);
+            var menuCheck=await web.ExecuteScriptAsync("(()=>{const m=document.querySelector('.choice-menu');if(!m || m.children.length<8)return false; m.scrollTop=100;const ok=m.scrollTop>0 && getComputedStyle(m).scrollbarWidth==='none' && getComputedStyle(document.querySelector('main')).scrollbarWidth==='none';m.scrollTop=0;return ok})()");
+            if(menuCheck!="true")throw new Exception("Menu scroll or scrollbar failed");
+            File.WriteAllText(Path.Combine(output,"curves.txt"),await web.ExecuteScriptAsync("getComputedStyle(document.querySelector('.choice-menu')).getPropertyValue('corner-shape')"));
+            await Settle();
+            using var menu=File.Create(Path.Combine(output,"menu.png"));
+            await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,menu);
+            await web.ExecuteScriptAsync("[...document.querySelectorAll('.choice-menu [role=option]')].find(x=>x.textContent==='Xbox').click()");
+            await Settle();
+            for(int i=0;i<40;i++)
+            {
+                if(await web.ExecuteScriptAsync("[...document.images].some(x=>x.src.endsWith('/Xbox.png') && x.naturalWidth>0)")=="true")break;
+                await Task.Delay(50);
+            }
+            if(preferences.Controller!=PadCatalog.Xbox || preferences.DetectPad ||
+                await web.ExecuteScriptAsync("[...document.querySelectorAll('main img')].some(x=>x.src.endsWith('/Xbox.png') && x.naturalWidth>0)")!="true")throw new Exception("Xbox selection or artwork");
+            using var xbox=File.Create(Path.Combine(output,"xbox.png"));
+            await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,xbox);
+            await web.ExecuteScriptAsync("document.querySelectorAll('nav button')[2].click()");
+            await Settle();
+            await web.ExecuteScriptAsync("(()=>{const c=document.querySelector('main select');c.selectedIndex=1;c.dispatchEvent(new Event('change'))})()");
+            await Settle();
+            if(ProfileStore.LoadPreferences(preferencesPath,out _).ButtonMap.GetValueOrDefault("Xbox/0")!=1)throw new Exception("Xbox mapping not saved");
+            Width=960;Height=720;
+            await web.ExecuteScriptAsync("document.querySelectorAll('nav button')[0].click()");
+            await Settle();
+            foreach(var model in PadCatalog.Models)
+            {
+                preferences.Controller=model;Draw();await Settle();
+                var asset=PadArtwork.Asset(model,false);
+                var check=$"[...document.images].some(x=>x.dataset.asset==='{asset}' && x.naturalWidth>0)";
+                for(int i=0;i<30 && await web.ExecuteScriptAsync(check)!="true";i++)await Task.Delay(60);
+                if(await web.ExecuteScriptAsync(check)!="true")throw new Exception("Missing image "+model);
+                using var preview=File.Create(Path.Combine(output,"device-"+model+".png"));
+                await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,preview);
+            }
+            File.WriteAllText(Path.Combine(output,"webview-result.txt"),"PASS: WebView2 engines, stick monitor, Xbox artwork, selection and remap persistence.");
+            return;
+        }
         if (UiText.Current != "en") throw new Exception("First launch should use English.");
         Capture(Path.Combine(output, "01-home.png"));
         Click("mode-PS5"); if (preferences.Output != "PS5") throw new Exception("Output selection failed");
@@ -892,6 +1041,11 @@ public sealed partial class MainWindow : Window
         Click("nav-診斷與設定"); await Settle(); Capture(Path.Combine(output, "06-diagnostics.png"));
         _ = Dispatcher.BeginInvoke(new Action(()=> { var preview=Application.Current.Windows.OfType<Window>().Single(w=>w.Owner==this); preview.UpdateLayout(); Capture(Path.Combine(output,"06-diagnostic-preview.png"),(FrameworkElement)preview.Content); preview.Close(); }), DispatcherPriority.ApplicationIdle);
         Click("preview-diagnostics");
+        foreach(var name in PadCatalog.Models.Skip(2))
+        {
+            preferences.Controller=name;preferences.DetectPad=false;page="手柄";Draw();await Settle();
+            Capture(Path.Combine(output,"model-"+name+".png"));
+        }
         preferences.Controller = "PS5 DualSense"; page = "手柄"; Draw(); await Settle(); Capture(Path.Combine(output, "07-dualsense-home.png")); page = "背鍵 / C 鍵"; Draw(); await Settle(); Capture(Path.Combine(output, "07-dualsense.png"));
         preferences.Controller = "Switch 2 Pro"; preferences.Output = "Xbox"; page = "手柄"; Width = 960; Height = 720; Draw(); await Settle(); Capture(Path.Combine(output, "08-small.png"));
         Width=1220; Height=850; page="手柄"; Draw(); await Settle();
@@ -953,28 +1107,25 @@ public sealed partial class MainWindow : Window
 
 public sealed class ControllerDrawing : FrameworkElement
 {
-    internal bool IsDualSense => dualSense;
-    readonly bool dualSense;
-    static readonly BitmapSource DualSenseImage = LoadDualSense();
-    public bool Rear { get; set; }
-    public ControllerDrawing(bool dualSense) { this.dualSense = dualSense; RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality); }
-    static BitmapSource LoadDualSense()
+    internal string Model { get; }
+    internal string Asset => PadArtwork.Asset(Model,Rear);
+    public bool Rear {get;set;}
+    public ControllerDrawing(string model)
     {
-        var image = new BitmapImage();
-        image.BeginInit();
-        image.UriSource = new Uri("pack://application:,,,/Assets/DualSense.png", UriKind.Absolute);
-        image.CacheOption = BitmapCacheOption.OnLoad;
-        image.EndInit();
-        image.Freeze();
-        return image;
+        Model=model;
+        RenderOptions.SetBitmapScalingMode(this,BitmapScalingMode.HighQuality);
     }
+    public ControllerDrawing(bool dualSense):this(dualSense?"PS5 DualSense":"Switch 2 Pro"){}
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);
-        if (!dualSense) { ProControllerArtwork.Draw(dc, ActualWidth, ActualHeight, Rear); return; }
-        double scale = Math.Min(ActualWidth / DualSenseImage.PixelWidth, ActualHeight / DualSenseImage.PixelHeight);
-        if (scale <= 0) return;
-        double width = DualSenseImage.PixelWidth * scale, height = DualSenseImage.PixelHeight * scale;
-        dc.DrawImage(DualSenseImage, new Rect((ActualWidth - width) / 2, (ActualHeight - height) / 2, width, height));
+        var asset=Asset;
+        if(asset is "pro-front" or "pro-rear"){ProControllerArtwork.Draw(dc,ActualWidth,ActualHeight,Rear);return;}
+        var image=PadArtwork.Image(asset);
+        double scale=Math.Min(ActualWidth/image.PixelWidth,ActualHeight/image.PixelHeight);
+        if(asset=="photos/Xbox")scale=Math.Min(scale*1.45,ActualWidth/image.PixelWidth*1.15);
+        if(scale<=0)return;
+        double w=image.PixelWidth*scale,h=image.PixelHeight*scale;
+        dc.DrawImage(image,new Rect((ActualWidth-w)/2,(ActualHeight-h)/2,w,h));
     }
 }

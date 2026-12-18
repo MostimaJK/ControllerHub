@@ -17,6 +17,7 @@ internal sealed class MaestroOutput(string mode) : IAsyncDisposable
     static NamedPipeServerStream? control;
     static Process? child;
     NamedPipeServerStream? pipe, feedback;
+    PipeFrameWriter? frameWriter;
     bool ownsGate, ready;
 
     static NamedPipeServerStream Server(string id,PipeDirection direction) =>
@@ -30,14 +31,14 @@ internal sealed class MaestroOutput(string mode) : IAsyncDisposable
         return context.IsDriverInstalled;
     }
 
-    public async Task Start(CancellationToken token)
+    public async Task Start(CancellationToken token,bool installApproved)
     {
         if(!await gate.WaitAsync(0,token))throw new IOException("Virtual output already in use");
         ownsGate=true;
-        if(child==null || child.HasExited)
+        if(installApproved || child==null || child.HasExited)
         {
             await StopHelper();
-            await Launch(token);
+            await Launch(token,installApproved);
         }
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(20000);
@@ -50,35 +51,62 @@ internal sealed class MaestroOutput(string mode) : IAsyncDisposable
         await Task.WhenAll(pipe.WaitForConnectionAsync(limit.Token),feedback.WaitForConnectionAsync(limit.Token));
         await Expect(1,limit.Token);
         ready=true;
+        frameWriter=new PipeFrameWriter(pipe.SafePipeHandle,packet.Length);
     }
 
     static async Task Expect(byte expected,CancellationToken token)
     {
         var status=new byte[1];
         await control!.ReadExactlyAsync(status,token);
-        if(status[0]!=expected)throw new IOException("HIDMaestro operation failed. Select VIIPER.");
+        if(status[0]!=expected)throw new IOException("HIDMaestro operation failed. Check the installed HIDMaestro driver.");
     }
 
-    static async Task Launch(CancellationToken token)
+    static async Task Launch(CancellationToken token,bool installApproved)
     {
         var name="ControllerHub-"+Guid.NewGuid().ToString("N");
         control=Server(name,PipeDirection.InOut);
         var host = Environment.ProcessPath!;
         var dotnet = Path.GetFileNameWithoutExtension(host).Equals("dotnet",StringComparison.OrdinalIgnoreCase);
         var app = typeof(MaestroOutput).Assembly.Location;
+        // An elevated apphost may not inherit DOTNET_ROOT_X64. Reuse the
+        // actual shared runtime's host, never a PATH lookup or a guessed SDK.
+        if(!dotnet && !File.Exists(Path.Combine(AppContext.BaseDirectory,"coreclr.dll")))
+        {
+            var runtime=new DirectoryInfo(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory());
+            var root=runtime.Parent?.Parent?.Parent;
+            if(root!=null && runtime.Parent?.Name=="Microsoft.NETCore.App" && runtime.Parent.Parent?.Name=="shared")
+            {
+                string sharedHost=Path.Combine(root.FullName,"dotnet.exe");
+                if(File.Exists(sharedHost)){host=sharedHost;dotnet=true;}
+            }
+        }
         var start = new ProcessStartInfo(dotnet ? host : Path.ChangeExtension(app,".exe"))
             { UseShellExecute=true, Verb="runas", WindowStyle=ProcessWindowStyle.Hidden };
         if(dotnet) start.ArgumentList.Add(app);
-        start.ArgumentList.Add("--maestro-output");
+        start.ArgumentList.Add(installApproved?"--maestro-first-use":"--maestro-output");
         start.ArgumentList.Add(name);
-        child = Process.Start(start) ?? throw new IOException("HIDMaestro failed to start");
+        token.ThrowIfCancellationRequested();
+        try { child = Process.Start(start) ?? throw new IOException("HIDMaestro failed to start"); }
+        catch(System.ComponentModel.Win32Exception ex) when(ex.NativeErrorCode==1223)
+        { throw new IOException("已取消管理員授權。可改用僅測試實體輸入。",ex); }
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(20000);
         var connect=control.WaitForConnectionAsync(limit.Token);
         if(await Task.WhenAny(connect,child.WaitForExitAsync(limit.Token))!=connect)
             throw new IOException("HIDMaestro helper exited before connecting");
         await connect;
-        await Expect(3,limit.Token);
+        if(installApproved)
+        {
+            token.ThrowIfCancellationRequested();
+            await control.WriteAsync(new byte[]{4},limit.Token);
+            // Once Windows starts driver deployment, let it finish even if the user disconnects.
+            using var setup=new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            var reply=new byte[1];
+            await control.ReadExactlyAsync(reply,setup.Token);
+            if(reply[0]!=3)throw new IOException("HIDMaestro 安裝未完成。請檢查 Windows 驅動政策，或至診斷與設定查看。");
+            token.ThrowIfCancellationRequested();
+        }
+        else await Expect(3,limit.Token);
     }
     // The sender awaits each write, so one timestamped packet is sufficient.
     readonly byte[] packet=new byte[PadPackets.PacketLength(mode)+8];
@@ -88,7 +116,7 @@ internal sealed class MaestroOutput(string mode) : IAsyncDisposable
     {
         frame.CopyTo(packet,0);
         BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(frame.Length),Stopwatch.GetTimestamp());
-        return pipe!.WriteAsync(packet.AsMemory(),token).AsTask();
+        return frameWriter!.Send(packet,token);
     }
     public async Task Read(Action<byte[]> receive,CancellationToken token)
     {
@@ -105,6 +133,7 @@ internal sealed class MaestroOutput(string mode) : IAsyncDisposable
         ownsGate=false;
         try
         {
+            frameWriter?.Dispose();
             pipe?.Dispose();
             feedback?.Dispose();
             if(!ready)
@@ -137,7 +166,15 @@ internal sealed class MaestroOutput(string mode) : IAsyncDisposable
         if(process.ExitCode==2)throw new IOException("HIDMaestro cleanup failed");
     }
 
-    public static int Serve(string name)
+    internal static bool EnsureDriver(bool approved,Func<bool> installed,Action install)
+    {
+        if(installed())return true;
+        if(!approved)return false;
+        install();
+        return installed();
+    }
+
+    public static int Serve(string name,bool firstUse=false)
     {
         if(!name.StartsWith("ControllerHub-",StringComparison.Ordinal) ||
             !Guid.TryParseExact(name[14..],"N",out _))return 1;
@@ -146,7 +183,13 @@ internal sealed class MaestroOutput(string mode) : IAsyncDisposable
         {
             commands.Connect(5000);
             using var context=new HMContext(HMBackend.Umdf2);
-            if(!context.IsDriverInstalled){commands.WriteByte(0);return 1;}
+            if(firstUse && commands.ReadByte()!=4)return 1;
+            try
+            {
+                if(!EnsureDriver(firstUse,()=>context.IsDriverInstalled,()=>context.InstallDriver()))
+                {commands.WriteByte(0);return 1;}
+            }
+            catch(Exception) when(firstUse){commands.WriteByte(0);return 1;}
             context.LoadDefaultProfiles();
             commands.WriteByte(3);
             var id=new byte[16];

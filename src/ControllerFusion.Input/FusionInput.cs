@@ -15,6 +15,14 @@ public sealed record PairCandidate(int Id, string Model, bool Remembered);
 public sealed partial class FusionInput : IDisposable
 {
     internal static FusionInput Current;
+    internal volatile WeakReference<Windows.Devices.Bluetooth.BluetoothLEDevice> ObservedBleDevice;
+    public volatile bool ThroughputAccepted;
+    public double? ReadBleInterval()
+    {
+        var reference=ObservedBleDevice;
+        return reference!=null && reference.TryGetTarget(out var device)
+            ? DS4Windows.Switch2.Switch2BluetoothThroughputPreference.TryReadInterval(device) : null;
+    }
     public static bool InputOnly => Current != null;
     private string targetController="",targetTransport="";
     private bool Wants(string controller,string transport)=>
@@ -70,6 +78,7 @@ public sealed partial class FusionInput : IDisposable
 
     public void Start(string directory)
     {
+        ObservedBleDevice=null;ThroughputAccepted=false;
         FusionHidingJournal.Recover();
         if(stopFailed) throw new IOException("上次實體輸入未完整釋放，請重新啟動程式。");
         if (service != null)

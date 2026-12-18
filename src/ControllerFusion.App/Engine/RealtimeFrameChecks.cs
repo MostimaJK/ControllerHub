@@ -63,7 +63,7 @@ internal static class RealtimeFrameChecks
             await deliveredRelease.Task.WaitAsync(stop.Token);stop.Cancel();await worker;
             check(sent.FindIndex(p=>p[5]==0)<=2,"actual writer forwards release within two pending writes after backpressure");
         }
-        await using(var blocked=new VirtualOutput(true))
+        await using(var blocked=new VirtualOutput(true,true))
         {
             using var stop=new CancellationTokenSource(3000);int faults=0;
             var failure=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -75,7 +75,7 @@ internal static class RealtimeFrameChecks
         }
         // The safety wake must still arrive with event-driven waiting and no
         // periodic polling, and must re-arm after fresh input resumes.
-        await using(var quiet=new VirtualOutput(true))
+        await using(var quiet=new VirtualOutput(true,true))
         {
             using var stop=new CancellationTokenSource(3000);
             int neutrals=0;

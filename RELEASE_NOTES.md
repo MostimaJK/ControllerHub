@@ -1,3 +1,32 @@
+# ControllerHub 1.2.0 · Windows 11 x64
+
+[ControllerHub-v1.2.0-portable-win-x64.exe](https://github.com/MostimaJK/ControllerHub/releases/download/v1.2.0/ControllerHub-v1.2.0-portable-win-x64.exe) · [SHA-256](https://github.com/MostimaJK/ControllerHub/releases/download/v1.2.0/ControllerHub-v1.2.0-portable-win-x64.exe.sha256)
+
+## English
+
+- Run the single EXE. It includes .NET 10 and uses Windows tar.exe to prepare a local cache on first launch.
+- HIDMaestro 2.4.2 replaces VIIPER for Xbox, PS5, Pro1 and Steam / Pro2. Saved mappings are retained. Low-latency output is always active.
+- Physical input testing needs no driver. On each PC without HIDMaestro, the first virtual connection offers to install it. Approval requires administrator rights and adds a locally generated signing certificate to the machine’s Trusted Root and Trusted Publishers stores. HidHide is optional and separate.
+- Virtual PS5 USB audio haptics and Pro1/Pro2 motion are unavailable. Timing data measures software processing. Bluetooth report rate has not been increased.
+
+## 简体中文
+
+下载单个 EXE 即可运行，内置 .NET 10。首次启动使用 Windows 自带的 tar.exe 解压到本地缓存。
+
+四种输出均使用 HIDMaestro 2.4.2，已移除 VIIPER。保留已有映射，低延迟输出始终开启。仅测试实体输入无需安装驱动。每台尚未安装驱动的电脑首次使用虚拟输出时，程序会询问是否安装。确认后需管理员授权，驱动会将本机生成的签名证书加入系统的受信任根证书和受信任发布者。HidHide 可选，需另行下载。
+
+暂不支持虚拟 PS5 USB 音频触觉和 Pro1／Pro2 体感。延迟统计仅覆盖软件处理过程，蓝牙回报率未提升。
+
+## 繁體中文
+
+下載單一 EXE 即可執行，內建 .NET 10。首次啟動使用 Windows 內建的 tar.exe 解壓至本機快取。
+
+四種輸出均使用 HIDMaestro 2.4.2，已移除 VIIPER。保留既有映射，低延遲輸出持續啟用。僅測試實體輸入無需安裝驅動程式。每台尚未安裝驅動程式的電腦首次使用虛擬輸出時，程式會詢問是否安裝。確認後需管理員授權，驅動程式會將本機產生的簽署憑證加入系統的受信任根憑證和受信任發行者。HidHide 為選用功能，需另行下載。
+
+暫不支援虛擬 PS5 USB 音訊觸覺和 Pro1／Pro2 體感。延遲統計僅涵蓋軟體處理過程，藍牙回報率未提高。
+
+## Earlier releases
+
 # ControllerHub 1.1.0 · Windows 11 x64
 
 - Automatic controller detection, expanded gamepad support and Smooth Tabs for output selection.

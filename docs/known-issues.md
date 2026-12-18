@@ -1,6 +1,6 @@
-﻿# 已知問題與待驗收項目
+# 已知問題與待驗收項目
 
-目前原始碼為 v0.3.4 Preview 候選版；GitHub 已發布版本須以 Releases 為準。完整狀態見 [集中驗收記錄](development/completion.md)。
+1.2.0 使用 HIDMaestro。限制與升級注意事項請見[發布說明](../RELEASE_NOTES.md)。
 
 ## 已知問題
 

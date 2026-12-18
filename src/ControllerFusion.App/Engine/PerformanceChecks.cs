@@ -48,8 +48,10 @@ internal static class PerformanceChecks
             await Task.Delay(1000).ConfigureAwait(false);stop.Cancel();await worker.ConfigureAwait(false);
             process.Refresh();cpu=process.TotalProcessorTime.TotalMilliseconds-began;wakes=idle.WaitingWakeups;writes=idle.Written;
         }
+        var timing=new TimingWindow();
+        var sampling=Measure("TimingRecord",()=>timing.Record(.25));
         var result=new {Runtime=Environment.Version.ToString(),Framework=System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
-            Architecture=System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),Scenarios=new[]{mapping,remap,ps,pro,roundtrip,coalesce,copy},
+            Architecture=System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),Scenarios=new[]{mapping,remap,ps,pro,roundtrip,coalesce,copy,sampling},
             Idle=new{SampleMilliseconds=1000,WriterWaitCompletions=wakes,CpuMilliseconds=cpu,Writes=writes},
             Note="Offline synthetic CPU/allocation benchmark after warmup; no radio, USB driver, game, audio, or end-to-end latency measurement. Tiny CPU/wall-time differences require repeated runs."};
         File.WriteAllText(path,JsonSerializer.Serialize(result,new JsonSerializerOptions{WriteIndented=true}));

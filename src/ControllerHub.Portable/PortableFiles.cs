@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
+using System.Threading.Tasks;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
@@ -20,7 +20,15 @@ namespace ControllerHub.Portable
     {
         internal static string Hash(Stream stream)
         {
-            using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            using (var sha = new SHA256Cng())
+            {
+                var buffer = new byte[65536];
+                int n;
+                while ((n = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    sha.TransformBlock(buffer, 0, n, buffer, 0);
+                sha.TransformFinalBlock(buffer, 0, 0);
+                return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+            }
         }
 
         internal static string Destination(string root, string relative)
@@ -38,49 +46,78 @@ namespace ControllerHub.Portable
 
         internal static bool Valid(string root, IList<PayloadFile> files)
         {
-            foreach (var entry in files)
+            var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount) };
+            var result = Parallel.ForEach(files.OrderByDescending(f => f.Length), options, (entry, state) =>
             {
                 var path = Destination(root, entry.Path);
-                if (!File.Exists(path)) return false;
                 var info = new FileInfo(path);
-                if (info.Length != entry.Length || (info.Attributes & FileAttributes.ReparsePoint) != 0) return false;
-                using (var stream = File.OpenRead(path)) if (Hash(stream) != entry.Hash) return false;
-            }
-            return true;
+                if (!info.Exists || info.Length != entry.Length || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    state.Stop();
+                    return;
+                }
+                using (var stream = File.OpenRead(path)) if (Hash(stream) != entry.Hash) state.Stop();
+            });
+            return result.IsCompleted;
         }
 
+        // Windows tar streams data to stdout. Only the manifest supplies paths.
         internal static void Extract(Stream source, string root, IList<PayloadFile> files)
         {
-            var expected = files.ToDictionary(f => f.Path, StringComparer.OrdinalIgnoreCase);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using (var archive = new ZipArchive(source, ZipArchiveMode.Read))
+            foreach (var file in files)
             {
-                foreach (var entry in archive.Entries)
+                Destination(root, file.Path);
+                if (file.Length < 0 || !seen.Add(file.Path)) throw new InvalidDataException("Invalid payload manifest.");
+            }
+            var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "tar.exe"), "-xOf -")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                WorkingDirectory = Environment.SystemDirectory
+            };
+            using (var child = Process.Start(info))
+            {
+                var errors = child.StandardError.ReadToEndAsync();
+                var feed = Task.Run(delegate {
+                    using (var pipe = child.StandardInput.BaseStream) source.CopyTo(pipe);
+                });
+                try
                 {
-                    if (entry.FullName.EndsWith("/")) continue;
-                    var path = Destination(root, entry.FullName);
-                    PayloadFile item;
-                    if (!expected.TryGetValue(entry.FullName, out item) || !seen.Add(entry.FullName) || entry.Length != item.Length)
-                        throw new InvalidDataException("Unexpected or duplicate payload entry.");
-                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
-                    using (var input = entry.Open())
-                    using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    using (var sha = SHA256.Create())
+                    var input = child.StandardOutput.BaseStream;
+                    var buffer = new byte[65536];
+                    foreach (var item in files)
                     {
-                        var buffer = new byte[65536]; long length = 0; int count;
-                        while ((count = input.Read(buffer, 0, buffer.Length)) != 0)
+                        var path = Destination(root, item.Path);
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (var sha = new SHA256Cng())
                         {
-                            length = checked(length + count);
-                            if (length > item.Length) throw new InvalidDataException("Payload exceeds declared length.");
-                            output.Write(buffer, 0, count); sha.TransformBlock(buffer, 0, count, buffer, 0);
+                            long left = item.Length;
+                            while (left > 0)
+                            {
+                                int count = input.Read(buffer, 0, (int)Math.Min(buffer.Length, left));
+                                if (count == 0) throw new InvalidDataException("Incomplete portable payload.");
+                                output.Write(buffer, 0, count);
+                                sha.TransformBlock(buffer, 0, count, buffer, 0);
+                                left -= count;
+                            }
+                            sha.TransformFinalBlock(new byte[0], 0, 0);
+                            if (BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant() != item.Hash)
+                                throw new InvalidDataException("Payload file checksum mismatch.");
                         }
-                        sha.TransformFinalBlock(new byte[0], 0, 0);
-                        if (length != item.Length || BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant() != item.Hash)
-                            throw new InvalidDataException("Payload file checksum mismatch.");
                     }
+                    if (input.ReadByte() != -1) throw new InvalidDataException("Unexpected data after payload.");
+                    child.WaitForExit();
+                    if (child.ExitCode != 0) throw new InvalidDataException("Windows tar failed: " + errors.Result);
+                    feed.GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    if (!child.HasExited) { try { child.Kill(); } catch (InvalidOperationException) { } }
+                    try { feed.Wait(); } catch (AggregateException) { /* Pipe closed on invalid input. */ }
                 }
             }
-            if (seen.Count != expected.Count) throw new InvalidDataException("Incomplete payload.");
         }
 
         internal static string Prepare(string parent, string id, IList<PayloadFile> files, Func<Stream> open)

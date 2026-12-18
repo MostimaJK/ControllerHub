@@ -32,7 +32,7 @@ internal static class ConnectionBench
         for (int i = 1; i <= count; i++)
         {
             using var cancel = new CancellationTokenSource(45000);
-            var options = new ControllerFusion.Preferences { Controller = "Switch 2 Pro", Transport = "USB 有線", Output = "Xbox", OutputEngine = "HIDMaestro", HidePhysical = false, AutoTransport = false, AutoProfiles = false, AutoReconnect = false, AudioHaptics = false };
+            var options = new ControllerFusion.Preferences { Controller = "Switch 2 Pro", Transport = "USB 有線", Output = "Xbox", HidePhysical = false, AutoTransport = false, AutoProfiles = false, AutoReconnect = false, AudioHaptics = false };
             var ready = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
             double inputMs = 0;
             void Observe(EngineStatus status)

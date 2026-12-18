@@ -27,7 +27,7 @@ app.whenReady().then(async () => {
   const send = message => {if(child.stdin.writable) child.stdin.write(message+"\n");};
   child.stdin.on("error",()=>{});
   ipcMain.on("navigate",(event,index)=>{
-    if(event.sender===window.webContents && Number.isInteger(index) && index>=0 && index<6) send("page "+index);
+    if(event.sender===window.webContents && Number.isInteger(index) && index>=0 && index<7) send("page "+index);
   });
   ipcMain.on("action",(event,command)=>{
     if(event.sender===window.webContents && Number.isInteger(command.id) && Number.isInteger(command.revision))

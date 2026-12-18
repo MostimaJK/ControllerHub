@@ -5,28 +5,10 @@
     "license": "GPL-3.0-or-later",
     "localChanges": "patches/ds4windows-fusion.patch"
   },
-  "pro2": {
-    "repository": "https://github.com/LeonChrome/XinHeLianSheng-Pro2-Bridge",
-    "commit": "3ee3ebad468b7aa88488bd99c0c1c7d1acf456cd",
-    "license": "Apache-2.0",
-    "linkedSource": "source/final-three-in-one/windows/v60_viiper_app/ViiperProtocolClient.cs"
-  },
-  "viiper": {
-    "file": "Backend/viiper-haptic-v2.exe",
-    "sha256": "1ff901e659e99d62063ebc9cf99a78a7f3e1611154f04eef12a25641c0823d94",
-    "license": "GPL-3.0",
-    "source": "upstream/PRO2/source/final-three-in-one/tools/viiper/haptic-src"
-  },
-  "usbip": {
-    "version": "0.9.7.7",
-    "repository": "https://github.com/vadimgrn/usbip-win2/tree/v.0.9.7.7",
-    "file": "Backend/USBip-0.9.7.7-x64.exe",
-    "sha256": "51620fa5f9f8be5932bc9d786deee557ce06d5407a99cab490dcfac71f185fea",
-    "license": "BSD-2-Clause",
-    "installComponents": [
-      "main",
-      "client"
-    ]
+  "hidmaestro": {
+    "version": "2.4.2",
+    "license": "MIT",
+    "restore": "scripts/restore-maestro.ps1"
   },
   "dualsenseArtwork": {
     "repository": "https://github.com/AL2009man/Gamepad-Asset-Pack",

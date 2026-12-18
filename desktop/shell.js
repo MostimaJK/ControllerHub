@@ -2,7 +2,6 @@ const iconUrl=name=>"url(material/"+name+".svg)";
 function optionIcon(text,select){
   if(/bluetooth|藍牙|蓝牙/i.test(text))return "bluetooth";
   if(/usb/i.test(text))return "usb";
-  if(/HIDMaestro|VIIPER/.test(text))return "memory";
   if(/English|中文|简体|繁體/.test(text))return "translate";
   if(/auto detect|自動識別|自动识别/i.test(text))return "search";
   if(/Xbox|Pro|DualSense|DualShock|8BitDo|gamepad/i.test(text))return "sports_esports";
@@ -90,7 +89,7 @@ function enableMenu(s){
   };
 }
 const nav=document.querySelector("nav"), marker=nav.querySelector("i");
-const buttons=["sports_esports","vibration","account_tree","tune","folder_open","settings"].map((name,index)=>{
+const buttons=["sports_esports","vibration","account_tree","tune","folder_open","settings","memory"].map((name,index)=>{
   const button=document.createElement("button"),icon=document.createElement("span");
   icon.className="nav-icon";icon.style.maskImage="url(material/"+name+".svg)";icon.setAttribute("aria-hidden","true");button.append(icon,document.createTextNode(""));
   button.onclick=()=>{
@@ -140,7 +139,7 @@ function render(n){
       }
       updateSticks(e,n.values);break;
     case "text":
-      e=el("span");if(n.hint){e.className="connection-hint";e.setAttribute("role","status");}e.textContent=n.text;e.style.fontSize=n.size+"px";if(n.bold)e.style.fontWeight="650";readings[n.live]=e;break;
+      e=el("span");if(n.performance)e.dataset.monitor="";if(n.hint){e.className="connection-hint";e.setAttribute("role","status");}e.textContent=n.text;e.style.fontSize=n.size+"px";if(n.bold)e.style.fontWeight="650";readings[n.live]=e;break;
     case "art":{
       e=el("img");
       const local=location.protocol==="file:";
@@ -182,7 +181,7 @@ const springFrames=Array.from({length:25},(_,i)=>{
   return Math.exp(-21.5*t)*(Math.cos(w*t)+21.5/w*Math.sin(w*t));
 });
 function outputTabs(previous,focusIndex){
-  const group=main.querySelector('main[data-page="0"] .columns[data-cols="4"]');
+  const group=main.querySelector('main[data-page="0"] .columns[data-cols="4"]:has(>button)');
   if(!group)return;
   const options=Array.from(group.children);
   const selected=group.querySelector(":scope > button.selected");
@@ -215,7 +214,9 @@ window.hub.onState(state=>{
   const focusIndex=previous?[...main.querySelectorAll(".output-tabs > button")].indexOf(document.activeElement):-1;
   dismissMenu(false);main.dataset.page=state.index;
   currentRevision=state.revision;readings=[];badges=[];
+  monitor=null;
   main.replaceChildren(render(state.body));
+  if(state.index===6)mountPerformance();
   if(state.index===0)outputTabs(previous,focusIndex);
   if(activePage!==state.index){main.scrollTop=0;}
   activePage=state.index;
@@ -227,7 +228,125 @@ function updateSticks(root,v){
 }
 window.hub.readings(data=>{
   if(data.revision!==currentRevision)return;
+  if(data.timing)observeTiming(data.timing);
   updateSticks(main.querySelector(".sticks"),data.sticks);
   data.badges?.forEach((b,i)=>{if(badges[i])updateBadge(badges[i],b.state,b.label);});
   data.text.forEach((value,i)=>{if(readings[i] && readings[i].textContent!==value)readings[i].textContent=value;});
 });
+
+// The desktop host supplies measured snapshots. Keep at most five minutes of trends.
+const trend=[];
+let duration=30,sessionId,monitor,lastSample;
+function observeTiming(t){
+  if(t.sampleTime===lastSample && t.session===sessionId)return;
+  lastSample=t.sampleTime;
+  const now=performance.now();
+  if(sessionId!==t.session){trend.length=0;sessionId=t.session;}
+  trend.push({now,hz:t.hz,delay:t.delay?.P95,live:t.live});
+  while(trend[0].now<now-300000 || trend.length>1500)trend.shift();
+  if(activePage===6 && !document.hidden)monitor?.(t,now);
+}
+function mountPerformance(){
+  const lang=document.documentElement.lang;
+  const tr=(en,cn,tw)=>lang==="en"?en:lang==="zh-Hans"?cn:tw;
+  const root=document.createElement("section");
+  root.className="perf";
+  const summary=main.querySelector("[data-monitor]");
+  if(!summary)return;
+  summary.replaceWith(root);
+  const add=(el,tag,text="",cls="")=>{
+    const child=document.createElement(tag);child.textContent=text;child.className=cls;el.append(child);return child;
+  };
+  const top=add(root,"div","","perf-head");
+  const status=add(top,"strong");
+  const tabs=add(top,"div","","time-tabs");
+  const thumb=add(tabs,"i");
+  const ranges=[10,30,60,300];
+  const controls=ranges.map(s=>{
+    const b=add(tabs,"button",s===300?"5 min":s+" s");
+    b.onclick=()=>{
+      if(s===duration)return;
+      const before=thumb.getBoundingClientRect().left;
+      duration=s;select();refresh();
+      thumb.getAnimations().forEach(a=>a.cancel());
+      const end=thumb.getBoundingClientRect();
+      if(!matchMedia("(prefers-reduced-motion: reduce)").matches)
+        thumb.animate(springFrames.map(v=>({transform:"translateX("+(ranges.indexOf(s)*end.width+(before-end.left)*v)+"px)"})),400);
+    };return b;
+  });
+  function select(){
+    thumb.style.transform="translateX("+ranges.indexOf(duration)*100+"%)";
+    controls.forEach((b,i)=>b.setAttribute("aria-pressed",String(ranges[i]===duration)));
+  }
+  select();
+  const link=add(root,"small");
+  const grid=add(root,"div","","perf-grid");
+  const cells=[tr("Input rate","输入频率","輸入頻率"),tr("Gap jitter σ","间隔抖动 σ","間隔抖動 σ"),tr("Submit P50","软件提交 P50","軟體提交 P50"),tr("Submit P99","软件提交 P99","軟體提交 P99")].map(label=>{
+    const card=add(grid,"div","","card");add(card,"small",label);return add(card,"strong","—");
+  });
+  function chart(title,key,unit,color){
+    const box=add(root,"div","","card trace");
+    const heading=add(box,"div","","perf-head");add(heading,"strong",title);
+    const value=add(heading,"span");
+    const canvas=add(box,"canvas");canvas.setAttribute("aria-label",title);
+    let hover;
+    canvas.onpointermove=e=>{hover=e.offsetX/canvas.clientWidth;refresh();};
+    canvas.onpointerleave=()=>{hover=null;refresh();};
+    return now=>{
+      const w=canvas.clientWidth,h=canvas.clientHeight,k=devicePixelRatio;
+      if(!w)return;
+      if(canvas.width!==Math.round(w*k)||canvas.height!==Math.round(h*k)){
+        canvas.width=Math.round(w*k);canvas.height=Math.round(h*k);
+      }
+      const ctx=canvas.getContext("2d");ctx.setTransform(k,0,0,k,0,0);ctx.clearRect(0,0,w,h);
+      const start=now-duration*1000;
+      const points=trend.filter(p=>p.now>=start && p.live && p[key]!=null && (key!=="hz"||p.hz>0));
+      const max=Math.max(key==="hz"?1:.01,...points.map(p=>p[key]));
+      ctx.strokeStyle="#e4ebf5";ctx.lineWidth=1;
+      for(const y of [5,h/2,h-5])ctx.fillStyle="#e4ebf5",ctx.fillRect(0,y,w,1);
+      ctx.beginPath();ctx.lineWidth=2;ctx.strokeStyle=color;
+      let last,nearest,dist=Infinity;
+      for(const p of points){
+        const x=w*(p.now-start)/(now-start),y=h-5-(h-10)*p[key]/max;
+        if(!last||p.now-last>750)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+        last=p.now;
+        const d=Math.abs(x-(hover??1)*w);
+        if(d<dist){dist=d;nearest={x,y,p};}
+      }
+      ctx.stroke();value.textContent="—";
+      if(nearest && (hover!=null || now-last<750)){
+        const {x,y,p}=nearest;
+        ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,4,0,Math.PI*2);ctx.fill();
+        value.textContent=(hover==null?"":"−"+((now-p.now)/1000).toFixed(1)+" s · ")+p[key].toFixed(key==="hz"?0:3)+" "+unit;
+      }
+    };
+  }
+  const latency=chart(tr("Software submission · P95","软件提交延迟 · P95","軟體提交延遲 · P95"),"delay","ms","#1749cd");
+  const rate=chart(tr("Input rate","输入频率","輸入頻率"),"hz","Hz","#008574");
+  const details=add(root,"div","","card trace");
+  const line=add(details,"span");
+  const hist=add(details,"div","","hist");
+  const bins=["≤0.1","0.1–0.25","0.25–0.5","0.5–1","1–2",">2"].map(label=>{
+    const slot=add(hist,"div");add(slot,"small",label+" ms");return add(slot,"b","—");
+  });
+  function refresh(){const now=performance.now();latency(now);rate(now);}
+  monitor=t=>{
+    const d=t.delay,g=t.gap;
+    status.textContent=!t.live?tr("Waiting for input","等待输入","等待輸入"):!d?tr("Waiting for output","等待输出","等待輸出"):tr("Live","实时监测","即時監測");
+    const ble=t.ble;
+    link.hidden=!ble;
+    if(ble)link.textContent=tr("BLE interval","蓝牙连接间隔","藍牙連接間隔")+"  "+(ble.IntervalMs??"—")+" ms   ·   "+
+      tr("High throughput","高吞吐请求","高吞吐請求")+"  "+(ble.ThroughputAccepted?tr("Accepted","已接受","已接受"):tr("Unconfirmed","未确认","未確認"))+
+      "   ·   "+tr("Report interval P50","报告间隔 P50","報告間隔 P50")+"  "+(g?.P50.toFixed(2)??"—")+" ms";
+    [t.hz||null,g?.Jitter,d?.P50,d?.P99].forEach((x,i)=>cells[i].textContent=x==null?"—":x.toFixed(i?3:0)+(i?" ms":" Hz"));
+    line.textContent=tr("Gaps > 2× median","间隔超中位数两倍","間隔超中位數兩倍")+"  "+(g?.LongGaps??"—")+
+      (d?"   ·   n = "+d.Count+"   ·   min / avg / max   "+[d.Min,d.Mean,d.Max].map(x=>x.toFixed(3)).join(" / ")+" ms":"");
+    bins.forEach((b,i)=>{
+      const pct=d?100*d.Distribution[i]/d.Count:0;
+      b.textContent=d?pct.toFixed(1)+"%":"—";
+      b.style.setProperty("--share",pct+"%");
+    });
+    refresh();
+  };
+  monitor({live:false});
+}

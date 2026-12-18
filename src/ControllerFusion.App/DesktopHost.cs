@@ -16,7 +16,7 @@ public sealed partial class MainWindow
     readonly List<ConnectionBadge> badges = new();
     readonly List<TextBlock> liveText = new();
     string lastTelemetry = "";
-    static readonly string[] DesktopPages = { "手柄", "震動", "背鍵 / C 鍵", "體感與進階", "遊戲配置", "診斷與設定" };
+    static readonly string[] DesktopPages = { "手柄", "震動", "背鍵 / C 鍵", "體感與進階", "遊戲配置", "診斷與設定", "性能監測" };
 
     void PrepareDesktop()
     {
@@ -79,7 +79,7 @@ public sealed partial class MainWindow
         if (element is TextBlock t)
         {
             liveText.Add(t);
-            return new { kind="text", hint=Equals(t.Tag,"connection-hint"), text=t.Text, size=t.FontSize, bold=t.FontWeight.ToOpenTypeWeight()>=600, live=liveText.Count-1 };
+            return new { kind="text", performance=ReferenceEquals(t,performanceSummary), hint=Equals(t.Tag,"connection-hint"), text=t.Text, size=t.FontSize, bold=t.FontWeight.ToOpenTypeWeight()>=600, live=liveText.Count-1 };
         }
         if (element is Control control && control is System.Windows.Controls.Button or CheckBox or ComboBox or Slider or TextBox)
         {
@@ -121,7 +121,7 @@ public sealed partial class MainWindow
     void PublishReadings()
     {
         if (!desktopMode) return;
-        var packet=JsonSerializer.Serialize(new {revision,sticks=stickCoordinates,badges=badges.Select(b=>new {state=b.State,label=b.Label}),text=liveText.Select(t=>t.Text)});
+        var packet=JsonSerializer.Serialize(new {revision,timing=timingPacket,sticks=stickCoordinates,badges=badges.Select(b=>new {state=b.State,label=b.Label}),text=liveText.Select(t=>t.Text)});
         if(packet!=lastTelemetry){SendDesktop("LIVE",packet);lastTelemetry=packet;}
     }
 }

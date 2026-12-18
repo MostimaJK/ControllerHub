@@ -26,7 +26,6 @@ function Restore-Source($Name, $Repository, $Revision) {
     return $taskTarget
 }
 $taskDs4 = Restore-Source 'DS4Windows' $taskLock.ds4windows.repository $taskLock.ds4windows.commit
-$taskPro2 = Restore-Source 'PRO2' $taskLock.pro2.repository $taskLock.pro2.commit
 $taskPatch = Join-Path $taskRoot $taskLock.ds4windows.localChanges
 & git -C $taskDs4 apply --reverse --check $taskPatch 2>$null
 if ($LASTEXITCODE -ne 0) {
@@ -37,8 +36,6 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply integration patch.' }
 }
 $taskChecks = @(
-    @{ Path = Join-Path $taskPro2 'source/final-three-in-one/tools/viiper/haptic-v0.8.0/viiper-haptic-v2.exe'; Hash = $taskLock.viiper.sha256 },
-    @{ Path = Join-Path $taskPro2 'source/final-three-in-one/tools/usbip-win2/v0.9.7.7/USBip-0.9.7.7-x64.exe'; Hash = $taskLock.usbip.sha256 },
     @{ Path = Join-Path $taskDs4 'extras/HidHide_1.5.230_x64.exe'; Hash = $taskLock.hidhide.sha256 }
 )
 foreach ($taskCheck in $taskChecks) {

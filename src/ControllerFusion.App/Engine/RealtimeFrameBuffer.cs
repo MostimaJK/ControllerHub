@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Threading.Channels;
 using DS4Windows;
 
 namespace ControllerFusion.Engine;
@@ -17,6 +18,11 @@ internal sealed class RealtimeFrameBuffer
     readonly long[] receivedAt=new long[Capacity];
     readonly int[] lengths=new int[Capacity];
     readonly SemaphoreSlim wake=new(0,1);
+    // HIDMaestro uses overlapped pipe writes. Start the waiting consumer on
+    // arrival, outside the queue lock. A pending write still owns its buffer.
+    Channel<bool>? direct;
+    internal void EnableDirectWake() => direct=Channel.CreateBounded<bool>(
+        new BoundedChannelOptions(1){SingleReader=true,AllowSynchronousContinuations=true});
     readonly Func<long> clock;
     readonly Timer? silenceTimer;
     bool completed,hasInput,safetyNeutralSent,silenceArmed;
@@ -58,16 +64,19 @@ internal sealed class RealtimeFrameBuffer
             controls[index]=key;receivedAt[index]=timestamp;lengths[index]=bytes.Length;
             if(silenceTimer!=null && !silenceArmed)
             {silenceArmed=true;silenceTimer.Change(InputSilenceMilliseconds,Timeout.Infinite);}
-            SignalNoLock();return true;
+            if(direct==null){SignalNoLock();return true;}
         }
+        direct.Writer.TryWrite(true);
+        return true;
     }
+    internal long DequeuedTimestamp {get;private set;}
     double lastDelay=-1;
     internal double LastDelay=>Volatile.Read(ref lastDelay);
     internal bool TryReadInto(Span<byte> destination,out int length)
     {
         lock(gate)
         {
-            length=0;if(count==0)return false;
+            DequeuedTimestamp=0;length=0;if(count==0)return false;
             long now=clock();double age=Stopwatch.GetElapsedTime(receivedAt[head],now).TotalMilliseconds;
             maximumResidence=Math.Max(maximumResidence,age);
             int index=head;
@@ -81,6 +90,7 @@ internal sealed class RealtimeFrameBuffer
                 }
             }
             else {head=(head+1)%Capacity;count--;}
+            DequeuedTimestamp=receivedAt[index];
             Volatile.Write(ref lastDelay,Stopwatch.GetElapsedTime(receivedAt[index],now).TotalMilliseconds);
             length=lengths[index];packets.AsSpan(index*MaximumPacketLength,length).CopyTo(destination);
             if(count==0)wake.Wait(0);return true;
@@ -111,7 +121,8 @@ internal sealed class RealtimeFrameBuffer
         if(!TrySafetyNeutralInto(scratch,out int length)){bytes=null!;return false;}
         bytes=scratch[..length].ToArray();return true;
     }
-    internal Task WaitAsync(CancellationToken token)=>wake.WaitAsync(token);
+    internal ValueTask WaitAsync(CancellationToken token)=>direct==null?new(wake.WaitAsync(token)):WaitDirect(token);
+    async ValueTask WaitDirect(CancellationToken token)=>await direct!.Reader.ReadAsync(token).ConfigureAwait(false);
     void OnSilence(object? _)
     {
         lock(gate)
@@ -119,15 +130,17 @@ internal sealed class RealtimeFrameBuffer
             if(completed || !hasInput || safetyNeutralSent){silenceArmed=false;return;}
             double remaining=InputSilenceMilliseconds-Stopwatch.GetElapsedTime(lastInput,clock()).TotalMilliseconds;
             if(remaining>0){silenceTimer!.Change((int)Math.Ceiling(remaining),Timeout.Infinite);return;}
-            silenceArmed=false;SignalNoLock();
+            silenceArmed=false;if(direct==null){SignalNoLock();return;}
         }
+        direct.Writer.TryWrite(true);
     }
     // All signal producers hold gate. The count check avoids using an
     // exception as the normal notification-coalescing path.
     void SignalNoLock(){if(wake.CurrentCount==0)wake.Release();}
     internal void Complete()
     {
-        lock(gate){completed=true;count=0;head=0;SignalNoLock();}
+        lock(gate){completed=true;count=0;head=0;if(direct==null)SignalNoLock();}
+        direct?.Writer.TryWrite(true);
         silenceTimer?.Dispose();
     }
     internal object Snapshot() {lock(gate)return new {Received=received,Coalesced=coalesced,StaleDropped=staleDropped,

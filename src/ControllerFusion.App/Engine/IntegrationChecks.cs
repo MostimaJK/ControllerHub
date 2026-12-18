@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO;
+using System.IO.Pipes;
 using DS4Windows;
 using DS4Windows.Switch2;
 using ControllerFusion.Input;
@@ -12,6 +13,57 @@ public static class IntegrationChecks
     {
         var results=new List<string>();
         void Check(bool value,string name) { if(!value) throw new Exception("FAIL: "+name); results.Add("PASS: "+name); }
+        int installs=0;
+        Check(MaestroOutput.EnsureDriver(false,()=>true,()=>installs++) && installs==0,"reuse existing driver without reinstalling");
+        Check(!MaestroOutput.EnsureDriver(false,()=>false,()=>installs++) && installs==0,"missing driver needs approval");
+        Check(MaestroOutput.EnsureDriver(true,()=>installs>0,()=>installs++) && installs==1,"approved first use installs and verifies");
+        Check(MaestroOutput.EnsureDriver(true,()=>true,()=>installs++) && installs==1,"concurrent install is reused");
+        Check(!MaestroOutput.EnsureDriver(true,()=>false,()=>installs++),"incomplete driver installation is not success");
+        var timing=new TimingWindow();
+        for(int i=1;i<=100;i++)timing.Record(i);
+        Check(timing.Read() is {Count:100,P50:50,P95:95,P99:99,Mean:50.5},"timing nearest rank");
+        for(int i=0;i<2048;i++)timing.Record(.2);
+        Check(timing.Read() is {Count:2048,Max:.2,LongGaps:0} timed && timed.Distribution[1]==2048,"timing bounded window");
+        timing.Clear();timing.Input(1);timing.Input(1+System.Diagnostics.Stopwatch.Frequency);
+        Check(timing.Read() is {Count:1,Mean:1000},"timing reset and gap units");
+        // Exercise a real pending overlapped write without requiring the driver.
+        string pipeId="ControllerHub-test-"+Guid.NewGuid().ToString("N");
+        using(var server=new NamedPipeServerStream(pipeId,PipeDirection.Out,1,PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly,4096,4096))
+        using(var client=new NamedPipeClientStream(".",pipeId,PipeDirection.In,PipeOptions.Asynchronous))
+        {
+            using var limit=new CancellationTokenSource(3000);
+            await Task.WhenAll(server.WaitForConnectionAsync(limit.Token),client.ConnectAsync(limit.Token));
+            using var sender=new PipeFrameWriter(server.SafePipeHandle,41);
+            var bytes=new byte[41];bytes[40]=123;
+            await sender.Send(bytes,limit.Token);
+            var read=new byte[41];await client.ReadExactlyAsync(read,limit.Token);
+            Check(read.SequenceEqual(bytes),"pipe frame matches including final byte");
+            bool cancelled=false;
+            for(int i=0;i<16384;i++)
+            {
+                var write=sender.Send(bytes,limit.Token);
+                if(!write.IsCompleted)limit.Cancel();
+                try {await write;}
+                catch(OperationCanceledException){cancelled=true;break;}
+            }
+            Check(cancelled,"stalled pipe write cancelled and retired before disposal");
+        }
+        foreach(bool fast in new[]{false,true})
+        await using(var measured=new VirtualOutput(true,fast))
+        {
+            using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var complete=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var writer=measured.RunWriter((_,ct)=>{entered.TrySetResult();return complete.Task.WaitAsync(ct);},stop.Token);
+            measured.Submit(PadPackets.Encode(new DS4State(),"Xbox"));
+            await entered.Task.WaitAsync(stop.Token);
+            Check(measured.Submission.Read()==null,"pending write has no latency sample");
+            complete.SetResult();
+            while(measured.Written==0)await Task.Delay(1,stop.Token);
+            Check(measured.Submission.Read() is {Count:1,Min:>=0},"completed write captures timestamp");
+            stop.Cancel();await writer;
+        }
         await using(var releaseQueue=new VirtualOutput(true))
         {
             var heldTrigger=PadPackets.Encode(new DS4State {R2=255,R2Btn=true},"Xbox");
@@ -44,7 +96,6 @@ public static class IntegrationChecks
         Check(adjusted.LX==128 && adjusted.LY==128 && adjusted.RX==128 && adjusted.RY==128 && offset.LX==131,"radial dead zone preserves raw state");
         sticks.DeadZone=0;sticks.SwitchCenter=StickCenter.Read(offset);
         Check(PadPackets.Map(offset,sticks).LX==128 && PadPackets.Map(new DS4State{LX=255},sticks).LX==255,"center correction retains full travel");
-        Check(new Preferences().OutputEngine=="HIDMaestro","new profiles prefer HIDMaestro");
         var high=new DS4State{Switch2RawInputStatus=new Switch2RawInputStatus{IsValid=true,LeftStickX=1000,LeftStickY=-800,RightStickX=32767}};
         var stickAdjusted=PadPackets.Map(high,new Preferences{DeadZone=5});
         Check(stickAdjusted.Switch2RawInputStatus.LeftStickX==0 && stickAdjusted.Switch2RawInputStatus.RightStickX==32767 && high.Switch2RawInputStatus.LeftStickX==1000,"high precision stick correction");
@@ -103,7 +154,7 @@ public static class IntegrationChecks
         var privateLog = @"Peer AA:BB:CC:DD:EE:FF; HID\VID_054C&PID_0CE6#private-serial; path C:\Users\ExamplePerson\AppData\Local\ControllerFusion";
         var redacted = DiagnosticReport.Redact(privateLog);
         Check(!redacted.Contains("AA:BB") && !redacted.Contains("private-serial") && !redacted.Contains("ExamplePerson"),"diagnostic export removes address, device ID and user profile");
-        Check(DiagnosticReport.Redact("已停止：USB/IP port 4; 250 Hz; PS=False") == "已停止：USB/IP port 4; 250 Hz; PS=False","diagnostic export retains useful errors and measurements");
+        Check(DiagnosticReport.Redact("已停止：HIDMaestro; 250 Hz; PS=False") == "已停止：HIDMaestro; 250 Hz; PS=False","diagnostic export retains useful errors and measurements");
         var offline = new ControllerEngine();
         using(var report=System.Text.Json.JsonDocument.Parse(DiagnosticReport.Create(offline,new Preferences(),new[]{privateLog})))
             Check(report.RootElement.GetProperty("Input").GetProperty("Battery").ValueKind==System.Text.Json.JsonValueKind.Null && report.RootElement.GetProperty("Buttons").ValueKind==System.Text.Json.JsonValueKind.Null,"disconnected diagnostic snapshot has no stale battery or buttons");
@@ -190,9 +241,6 @@ public static class IntegrationChecks
         feedback[5]=0; Check(VirtualOutput.DecodeFeedback("PS5",feedback)==null,"PS5 LED-only feedback does not cancel active rumble");feedback[5]=3;
         feedback[0]=2; Check(VirtualOutput.DecodeFeedback("PS5",feedback)==null,"audio haptics not mistaken for motor bytes");
         Check(VirtualOutput.DecodeFeedback("Pro1",new byte[10])==null,"LED-only feedback does not stop motors");
-        const string ports="Port 01: device in use\n -> usbip://127.0.0.1:41000/1-1\n -> remote bus/dev 001/001\nPort 02: device in use\n -> usbip://127.0.0.1:42000/1-1\n -> remote bus/dev 001/001\n";
-        Check(OutputLease.Ports(ports,41000,1,"1").SequenceEqual(new[]{1}),"cleanup matches exact owned endpoint only");
-        Check(OutputLease.Ports(ports,43000,1,"1").Length==0,"cleanup never falls back to matching all virtual devices");
         var gaps=new InputStatistics();long tick=System.Diagnostics.Stopwatch.GetTimestamp();gaps.Observe(tick);
         for(int i=0;i<99;i++){tick+=System.Diagnostics.Stopwatch.Frequency*4/1000;gaps.Observe(tick);}tick+=System.Diagnostics.Stopwatch.Frequency/2;gaps.Observe(tick);
         using(var gapJson=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(gaps.Snapshot()))) {Check(gapJson.RootElement.GetProperty("P95UpperMilliseconds").GetDouble()<=5 && gapJson.RootElement.GetProperty("MaximumGapMilliseconds").GetDouble()>=499,"input gap statistics distinguish usual cadence from an isolated stall");}
@@ -205,43 +253,10 @@ public static class IntegrationChecks
         Check(store.Load().Single().Name=="Roundtrip" && store.LoadWarning!=null,"corrupt profile list recovers the previous valid backup");
         var prefPath=Path.Combine(folder,"preferences.json");ProfileStore.SavePreferences(prefPath,new Preferences {Rumble=40});ProfileStore.SavePreferences(prefPath,new Preferences {Rumble=80});File.WriteAllText(prefPath,"{broken");
         Check(ProfileStore.LoadPreferences(prefPath,out var recovery).Rumble==40 && recovery!=null,"corrupt preferences recover the previous valid backup");
-        foreach(var mode in new[]{"Xbox","PS5","Pro1","Steam / Pro2"})
-        {
-            await using var output=new VirtualOutput();
-            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await StartWithPausedUi(output,mode,timeout.Token);
-            Check(output.Ready,"real VIIPER create/open "+mode+" (no USB import)");
-            Check(output.Submit(PadPackets.Encode(neutral,mode)),"stream accepts "+mode);
-            for(int i=0;i<30 && Interlocked.Read(ref output.Written)==0;i++) await Task.Delay(20);
-            Check(Interlocked.Read(ref output.Written)>0,"real TCP write while UI context is paused "+mode);
-        }
+        var migrated=System.Text.Json.JsonSerializer.Deserialize<Preferences>("""{"XboxEngine":"legacy","PerformanceMode":"Balanced","Rumble":41}""")!;
+        Check(migrated.Rumble==41,"legacy preferences retain unrelated settings");
         results.Add("No driver installation or physical-game compatibility assertions are part of these checks.");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         File.WriteAllLines(path,results);
     }
-    static async Task StartWithPausedUi(VirtualOutput output,string mode,CancellationToken token)
-    {
-        var context=new PausedUiContext();var previous=SynchronizationContext.Current;
-        Task startup;
-        SynchronizationContext.SetSynchronizationContext(context);
-        try {startup=output.Start(mode,token,attach:false);}
-        finally {SynchronizationContext.SetSynchronizationContext(previous);}
-        while(!startup.IsCompleted) {context.Pump();await Task.Delay(5,token).ConfigureAwait(false);}
-        await startup.ConfigureAwait(false);
-        // No more UI pumping. The transport must continue on its own worker.
-    }
-    sealed class PausedUiContext : SynchronizationContext
-    {
-        readonly System.Collections.Concurrent.ConcurrentQueue<(SendOrPostCallback Callback,object? State)> work=new();
-        public override void Post(SendOrPostCallback callback,object? state)=>work.Enqueue((callback,state));
-        public void Pump()
-        {
-            for(int i=0;i<32 && work.TryDequeue(out var item);i++)
-            {
-                var previous=Current;SetSynchronizationContext(this);
-                try {item.Callback(item.State);}finally {SetSynchronizationContext(previous);}
-            }
-        }
-    }
-
 }

@@ -403,10 +403,20 @@ index bc52dde..a1b2694 100644
              }
              finally { Volatile.Write(ref operationActive, 0); }
 diff --git a/DS4Windows/DS4Control/Switch2/Switch2BluetoothThroughputPreference.cs b/DS4Windows/DS4Control/Switch2/Switch2BluetoothThroughputPreference.cs
-index 0d6c923..a7e70e2 100644
+index 0d6c923..6ff6928 100644
 --- a/DS4Windows/DS4Control/Switch2/Switch2BluetoothThroughputPreference.cs
 +++ b/DS4Windows/DS4Control/Switch2/Switch2BluetoothThroughputPreference.cs
-@@ -71,7 +71,7 @@ internal sealed class Switch2BluetoothThroughputPreference : IDisposable
+@@ -52,6 +52,9 @@ internal sealed class Switch2BluetoothThroughputPreference : IDisposable
+     internal static bool TryAcquire(BluetoothLEDevice device,
+         out Switch2BluetoothThroughputPreference preference)
+     {
++        var owner = ControllerFusion.Input.FusionInput.Current;
++        if (owner != null && device != null)
++            owner.ObservedBleDevice = new WeakReference<BluetoothLEDevice>(device);
+         preference = null;
+         if (device == null || !ApiInformation.IsMethodPresent(
+                 DeviceRuntimeClass, "RequestPreferredConnectionParameters") ||
+@@ -71,7 +74,7 @@ internal sealed class Switch2BluetoothThroughputPreference : IDisposable
          {
              unknown = AcquireNativeReference(device);
              Guid device6Id = Device6Interface;
@@ -415,7 +425,49 @@ index 0d6c923..a7e70e2 100644
                  device6 == 0)
              {
                  return false;
-@@ -159,7 +159,7 @@ internal sealed class Switch2BluetoothThroughputPreference : IDisposable
+@@ -110,6 +113,7 @@ internal sealed class Switch2BluetoothThroughputPreference : IDisposable
+                 return false;
+             }
+ 
++            if (owner != null) owner.ThroughputAccepted = true;
+             preference = new Switch2BluetoothThroughputPreference(
+                 admittedRequest);
+             admittedRequest = 0;
+@@ -133,6 +137,33 @@ internal sealed class Switch2BluetoothThroughputPreference : IDisposable
+         }
+     }
+ 
++    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
++    private delegate int ReadInterval(nint instance, out ushort units);
++
++    // Windows SDK IBluetoothLEDevice6.GetConnectionParameters (slot 6),
++    // IBluetoothLEConnectionParameters.ConnectionInterval (slot 8).
++    internal static double? TryReadInterval(BluetoothLEDevice device)
++    {
++        nint unknown = 0, device6 = 0, parameters = 0;
++        try
++        {
++            unknown = AcquireNativeReference(device);
++            if (Marshal.QueryInterface(unknown, in Device6Interface, out device6) < 0 ||
++                device6 == 0 || GetVtableDelegate<GetObjectDelegate>(device6, 6)(
++                    device6, out parameters) < 0 || parameters == 0)
++                return null;
++            return GetVtableDelegate<ReadInterval>(parameters, 8)(parameters,
++                out ushort units) >= 0 && units is >= 6 and <= 3200 ? units * 1.25 : null;
++        }
++        catch { return null; }
++        finally
++        {
++            Release(ref parameters);
++            Release(ref device6);
++            Release(ref unknown);
++        }
++    }
++
+     public void Dispose()
+     {
+         nint detached = Interlocked.Exchange(ref request, 0);
+@@ -159,7 +190,7 @@ internal sealed class Switch2BluetoothThroughputPreference : IDisposable
          try
          {
              Guid closableId = ClosableInterface;
@@ -915,7 +967,7 @@ index 3a397cc..8b6d9b4 100644
              Interlocked.Read(ref bluetoothCombinedHapticsPairedWrites);
          public long BluetoothCombinedSpeakerFallbackWrites =>
 diff --git a/DS4Windows/DS4WinWPF.csproj b/DS4Windows/DS4WinWPF.csproj
-index f7db86b..a7af41b 100644
+index f7db86b..2b07436 100644
 --- a/DS4Windows/DS4WinWPF.csproj
 +++ b/DS4Windows/DS4WinWPF.csproj
 @@ -2,7 +2,7 @@
@@ -947,6 +999,15 @@ index f7db86b..a7af41b 100644
  		<PackageReference Include="TaskScheduler" Version="2.10.1" />
  		<PackageReference Include="WPFLocalizeExtension" Version="3.9.4" />
  		<PackageReference Include="WpfScreenHelper" Version="2.1.0" />
+@@ -638,4 +642,8 @@
+ 	<ItemGroup>
+ 		<Folder Remove="extras\" />
+ 	</ItemGroup>
++	<!-- ControllerHub only hosts the input service, never DS4Windows' standalone UI. -->
++	<ItemGroup Condition="'$(ControllerHubCompact)' == 'true'">
++		<Resource Remove="Resources\**\*.png;Resources\**\*.ico" />
++	</ItemGroup>
+ </Project>
 diff --git a/DS4Windows/Translations/Strings.ru.resx b/DS4Windows/Translations/Strings.ru.resx
 index 4734d5d..8f5289d 100644
 --- a/DS4Windows/Translations/Strings.ru.resx

@@ -17,6 +17,7 @@ internal static class TriggerLatencyProbe
     internal static async Task<string> Run(ControllerEngine engine,string path)
     {
         if(!engine.HasOutput || engine.XboxState==null)throw new IOException("請先連接 Xbox 輸出模式。");
+        int session=engine.TimingSession;
         var incoming=new ConcurrentQueue<Edge>();var samples=new List<object>();var latencies=new List<double>();var releaseLatencies=new List<double>();
         var previous=engine.LastFrame;byte l=previous?.L2??0,r=previous?.R2??0;
         int ambiguous=0,unobserved=0;double maxSourceAge=0;
@@ -33,7 +34,7 @@ internal static class TriggerLatencyProbe
             while(watch.Elapsed<TimeSpan.FromSeconds(30))
             {
                 long poll=Stopwatch.GetTimestamp();pollGaps.Add(Stopwatch.GetElapsedTime(previousPoll,poll).TotalMilliseconds);previousPoll=poll;
-                if(!engine.HasOutput)throw new IOException("測試期間輸出已中斷，未完成延遲驗證。");
+                if(session!=engine.TimingSession || !engine.HasOutput)throw new IOException("測試期間輸出已中斷，未完成延遲驗證。");
                 while(incoming.TryDequeue(out var next))
                 {
                     if(pending!=null){unobserved++;ambiguous++;pendingAmbiguous=true;}
@@ -61,6 +62,7 @@ internal static class TriggerLatencyProbe
             engine.InputStatistics,engine.OutputStatistics,Samples=samples,
             Note="Software timestamps and actual polling interval reported. 1 ms timer resolution is scoped to this 30 s probe and restored on exit; not hard real time. Excludes physical button/radio/game/display latency. Sparse or unobserved transitions cannot prove game behavior."};
         File.WriteAllText(path+".trigger-latency.json",JsonSerializer.Serialize(result,new JsonSerializerOptions{WriteIndented=true}));
-        return $"觀測 {latencies.Count} 次變化／{releaseLatencies.Count} 次鬆鍵；鬆鍵 P95 {P95(releaseLatencies):0.0} ms；未觀測 {unobserved} 次。";
+        string Format(List<double> series)=>P95(series)?.ToString("F2")??"—";
+        return $"XInput P95   {Format(latencies)} ms (n={latencies.Count})   ·   LT/RT → 0   {Format(releaseLatencies)} ms (n={releaseLatencies.Count})   ·   Δt P95   {Format(pollGaps)} ms";
     }
 }

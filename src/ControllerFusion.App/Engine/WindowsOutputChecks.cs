@@ -1,12 +1,10 @@
-using System.Buffers.Binary;
 using System.IO;
 using System.Runtime.InteropServices;
-using ControllerFusion.Input;
 using DS4Windows;
 
 namespace ControllerFusion.Engine;
 
-// Read the Windows consumer side, rather than only checking TCP writes.
+// Read the Windows consumer side, rather than only checking pipe writes.
 public static class WindowsOutputChecks
 {
     public static async Task HoldForCrashTest(string path)
@@ -15,14 +13,13 @@ public static class WindowsOutputChecks
         using var timeout=new CancellationTokenSource(20000);
         await output.Start("Xbox",timeout.Token);
         output.Submit(PadPackets.Encode(new DS4State(),"Xbox"));
-        File.WriteAllText(path,"READY: owned virtual Xbox created; this diagnostic process can now be terminated to exercise lease recovery.");
+        File.WriteAllText(path,"READY: owned virtual Xbox created; this diagnostic process can now be terminated to exercise process cleanup.");
         await Task.Delay(Timeout.Infinite);
     }
     [StructLayout(LayoutKind.Sequential)] struct State { public uint Packet; public ushort Buttons; public byte LT,RT; public short LX,LY,RX,RY; }
     [StructLayout(LayoutKind.Sequential)] struct Motors { public ushort Left,Right; }
     [DllImport("xinput1_4.dll")] static extern uint XInputGetState(uint user,out State state);
     [DllImport("xinput1_4.dll")] static extern uint XInputSetState(uint user,ref Motors motors);
-    [DllImport("hid.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.U1)] static extern bool HidD_GetInputReport(Microsoft.Win32.SafeHandles.SafeFileHandle handle,[Out]byte[] data,int length);
     public static async Task Run(string path)
     {
         var lines=new List<string>();
@@ -31,11 +28,10 @@ public static class WindowsOutputChecks
         {
             var before=Enumerable.Range(0,4).Where(i=>XInputGetState((uint)i,out _)==0).ToArray();
             await using var output=new VirtualOutput();
-            output.Log+=s=>File.AppendAllText(path+".backend",s+Environment.NewLine);
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(35));
             await output.Start(mode,timeout.Token);
             before=output.PriorXbox.Select(i=>(int)i).ToArray();
-            Record("PASS: USB/IP attachment "+mode);
+            Record("PASS: HIDMaestro attachment "+mode);
             var pressed=new DS4State{Cross=true,LX=220,Motion=new SixAxis(-320,160,-480,-8192,0,0,.004)};
             output.Submit(PadPackets.Encode(pressed,mode));
             using var producerStop=new CancellationTokenSource();
@@ -47,12 +43,13 @@ public static class WindowsOutputChecks
                 uint? index=null;
                 for(int j=0;j<70 && index==null;j++) { for(uint i=0;i<4;i++) if(!before.Contains((int)i)&&XInputGetState(i,out var s)==0 && (s.Buttons&0x1000)!=0 && s.LX>10000) {index=i;break;} await Task.Delay(100); }
                 if(index==null) throw new IOException("Windows XInput 沒讀到本次虛擬 Xbox 的測試按鍵。");
+                output.ConfirmedXbox=index;
                 Record("PASS: Windows XInput receives A and left-stick movement");
                 var feedback=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 output.Rumble+=(large,small)=>{if(large>0 && small>0)feedback.TrySetResult(true);};
                 var motors=new Motors{Left=30000,Right=16000};
                 XInputSetState(index.Value,ref motors);
-                try { await feedback.Task.WaitAsync(TimeSpan.FromSeconds(3));Record("PASS: XInputSetState returns motor feedback through VIIPER"); }
+                try { await feedback.Task.WaitAsync(TimeSpan.FromSeconds(3));Record("PASS: XInputSetState returns motor feedback through HIDMaestro"); }
                 finally { motors=default;XInputSetState(index.Value,ref motors); }
                 pressed=new DS4State(); output.Submit(PadPackets.Encode(pressed,mode));
                 await Task.Delay(150);
@@ -61,31 +58,20 @@ public static class WindowsOutputChecks
             }
             else
             {
-                var hid=await VirtualHidEndpoint.Wait(mode,output.ImportedPort,timeout.Token);
+                var hid=await VirtualHidEndpoint.Wait(mode,timeout.Token,output.MaestroPath);
                 try
                 {
                     hid.OpenDevice(false);
                     var data=new byte[hid.Capabilities.InputReportByteLength];
                     if(mode=="Steam / Pro2")
                     {
-                        // Streaming begins only after a Nintendo-aware consumer's
-                        // bulk enable command. A HID control snapshot is valid
-                        // before that handshake; do not call it a stream test.
-                        data[0]=0x09;
-                        if(!HidD_GetInputReport(hid.SafeReadHandle,data,data.Length)) throw new IOException("Pro2 HID 控制報告讀取失敗。");
-                        Record($"PASS: Windows Pro2 HID control snapshot; report={data[0]:X2}; bytes={data.Length}");
-                        using var initialized=await VirtualPro2Consumer.EnableReports(output.ImportedPort);
-                        var counters=new HashSet<uint>();
-                        var wire=PadPackets.Encode(pressed,mode);
-                        for(int attempt=0;attempt<20 && counters.Count<3;attempt++)
-                        {
-                            var result=await Task.Run(()=>hid.ReadFile(data,500));
-                            if(result==HidDevice.ReadStatus.Success && data[0]==5 && data.AsSpan(0x31,12).SequenceEqual(wire.AsSpan(12,12)))
-                                counters.Add(BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(1)));
-                        }
-                        if(counters.Count<3)throw new IOException("Windows 未收到初始化後的 Pro2 連續六軸輸入。");
-                        Record("PASS: Windows Pro2 continuous HID input after WinUSB initialization; distinct counters="+counters.Count);
-                        Record("PASS: Windows HID receives six motion axes Steam / Pro2");
+                        bool found=false;
+                        for(int n=0;n<20 && !found;n++)
+                            found=await Task.Run(()=>hid.ReadFile(data,250))==HidDevice.ReadStatus.Success &&
+                                data[0]==9 && (data[3]&1)!=0;
+                        if(!found)
+                            throw new IOException("Missing Pro2 input report");
+                        Record("PASS: Pro2 basic report only, no IMU");
                     }
                     else
                     {
@@ -106,20 +92,11 @@ public static class WindowsOutputChecks
                             var wire=PadPackets.Encode(pressed,mode);
                             if(mode=="PS5")
                                 received=data[0]==1 && (data[8]&0x20)!=0 && data.AsSpan(16,12).SequenceEqual(wire.AsSpan(21,12));
-                            else if(data[0]==0x30)
-                            {
-                                received=true;
-                                for(int axis=0;axis<6;axis++)
-                                {
-                                    var raw=BinaryPrimitives.ReadInt16LittleEndian(wire.AsSpan(12+axis*2));
-                                    var expected=axis<3?raw:(short)Math.Round(raw/16.384*(13371.0/936.0));
-                                    received &= BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(13+axis*2))==expected;
-                                }
-                            }
+                            else received=data[0]==0x30 && (data[3]&4)!=0;
                         }
                         if(!received)throw new IOException("Windows 未讀到本次虛擬手柄的預期體感／輸入："+mode);
                         Record($"PASS: Windows HID read {mode}; report={data[0]:X2}; bytes={data.Length}");
-                        Record("PASS: Windows HID receives six motion axes "+mode);
+                        if(mode=="PS5")Record("PASS: Windows HID receives six motion axes "+mode);
                     }
                 }
                 finally {hid.CloseDevice();}

@@ -23,34 +23,6 @@ public static class FusionAudioTests
         try {await Task.Delay(1200,token).ConfigureAwait(false);}finally {output.Stop();}
     }
 
-    public static async Task PlayVirtualHaptics(int importedPort,CancellationToken token)
-    {
-        using var enumerator=new MMDeviceEnumerator();
-        var matches=enumerator.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active).Where(e=>e.AudioClient.MixFormat.Channels==4 && DualSenseAudioPassthrough.TryGetEndpointUsbipPort(e,out int port) && port==importedPort).ToArray();
-        if(matches.Length!=1)throw new InvalidOperationException("本次虛擬 PS5 的四聲道音訊端點尚未就緒，請稍後重試。");
-        using var endpoint=matches[0];
-        using var output=new WasapiOut(endpoint,AudioClientShareMode.Shared,true,10);
-        output.Init(FusionAudioFormat.ForEndpoint(new HapticTone(),endpoint.AudioClient.MixFormat));output.Play();
-        try {await Task.Delay(1300,token).ConfigureAwait(false);}finally {output.Stop();}
-    }
-
-    sealed class HapticTone : ISampleProvider
-    {
-        int frame;
-        public WaveFormat WaveFormat {get;}=WaveFormat.CreateIeeeFloatWaveFormat(48000,4);
-        public int Read(float[] buffer,int offset,int count)
-        {
-            int frames=Math.Min(count/4,48000-frame);
-            for(int i=0;i<frames;i++,frame++)
-            {
-                buffer[offset++]=0;buffer[offset++]=0;
-                double gain=frame<19200 || frame>=28800?.22:0;
-                buffer[offset++]=(float)(gain*Math.Sin(2*Math.PI*110*frame/48000));
-                buffer[offset++]=(float)(gain*Math.Sin(2*Math.PI*180*frame/48000));
-            }
-            return frames*4;
-        }
-    }
 }
 
 // Shared endpoint adapter; its contract is tested without opening audio devices.

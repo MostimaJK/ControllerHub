@@ -22,29 +22,21 @@ static class LiveProbe
             if (!ctx.IsDriverInstalled) ctx.InstallDriver();
             Log($"Installed after: {ctx.IsDriverInstalled} {ctx.LastDriverInstall}");
             for (int i=0; i<3; i++)
-            foreach (bool hm in new[]{true,false})
+
             {
                 var prior = XInputEndpoint.Connected();
                 if(prior.Length==4) throw new IOException("All XInput slots occupied");
-                Log($"{(hm ? "HM" : "VIIPER")} cycle {i+1}");
+                Log($"{"HM"} cycle {i+1}");
                 HMController? pad=null;
-                VirtualOutput? output=null;
                 uint? slot=null;
                 var timer=Stopwatch.StartNew();
                 void Send(bool pressed)
                 {
                     if(pad!=null) pad.SubmitState(new HMGamepadState {Buttons=pressed ? HMButton.A : HMButton.None});
-                    else if(output!=null) output.Submit(PadPackets.Encode(new DS4State { Cross=pressed }, "Xbox"));
                 }
                 try
                 {
-                    if(hm) pad=ctx.CreateController(profile);
-                    else
-                    {
-                        output=new VirtualOutput();
-                        using var timeout=new CancellationTokenSource(30_000);
-                        await output.Start("Xbox",timeout.Token);
-                    }
+                    pad=ctx.CreateController(profile);
                     Log($"created {timer.Elapsed.TotalMilliseconds:F2} ms {pad?.Backend}");
                     do
                     {
@@ -80,7 +72,7 @@ static class LiveProbe
                 {
                     timer.Restart();
                     try { if(slot!=null) Send(false); }
-                    finally { pad?.Dispose(); if(output!=null) await output.DisposeAsync(); }
+                    finally { pad?.Dispose(); }
                     while(slot.HasValue && XInputEndpoint.Read(slot.Value)!=null)
                     {
                         if(timer.ElapsedMilliseconds>15000) throw new TimeoutException("Slot still present");

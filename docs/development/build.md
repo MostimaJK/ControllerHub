@@ -11,7 +11,7 @@ SDK 版本由 `global.json` 固定為 10.0.403（允許同功能帶的後續修�
 ./build.ps1 -Check -Package
 ```
 
-上游原始碼不是 Git 子模組，也不提交到本倉庫。bootstrap 在 `upstream/` 取得鎖定提交，驗證版本，套用 `patches/ds4windows-fusion.patch`，並校驗 VIIPER／USB/IP／HidHide 二進位雜湊。已套用相同補丁時可重複執行；版本不符或補丁衝突會停止，不覆寫既有修改。第一次執行需要連線 GitHub 與 NuGet。
+上游原始碼不是 Git 子模組，也不提交到本倉庫。bootstrap 在 `upstream/` 取得鎖定提交，驗證版本，套用 `patches/ds4windows-fusion.patch`，並校驗 HIDMaestro／HidHide 二進位雜湊。已套用相同補丁時可重複執行；版本不符或補丁衝突會停止，不覆寫既有修改。第一次執行需要連線 GitHub 與 NuGet。
 
 只驗證現有依賴：
 
@@ -19,7 +19,7 @@ SDK 版本由 `global.json` 固定為 10.0.403（允許同功能帶的後續修�
 ./scripts/bootstrap.ps1 -VerifyOnly
 ```
 
-產物：`dist/ControllerHub.exe`、完整相依檔案、`releases/latest/ControllerHub-v1.0.0-win-x64.zip` 及 `.sha256`。EXE 依賴 .NET Desktop Runtime，並非單檔自包含應用程式。
+便攜版打包需要 Python 3.10+。執行 ./scripts/build-portable.ps1 產生內建 .NET 10 的單檔 EXE 與 .sha256。
 
 ## 目錄
 

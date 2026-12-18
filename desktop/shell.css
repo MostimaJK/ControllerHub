@@ -314,3 +314,20 @@ main[data-page="3"] .advanced .row {flex-wrap:wrap}
 .choice-menu {scroll-padding-block:6px}
 .choice-menu [role=option] {min-height:42px;scroll-margin-block:0}
 .choice-menu [role=option]:last-child {margin-bottom:0}
+.perf {display:grid;gap:12px}
+.perf-head {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.perf-head span,.perf strong {font-variant-numeric:tabular-nums}
+.time-tabs {display:grid;grid-template-columns:repeat(4,1fr);position:relative;padding:3px;border-radius:14px;background:#e5ebf5}
+.time-tabs i {position:absolute;inset:3px auto 3px 3px;width:calc(25% - 1.5px);background:white;border-radius:11px;box-shadow:0 1px 4px #18366524;will-change:transform}
+main .time-tabs button {width:70px;border:none;position:relative;background:transparent;color:#53647e}
+main .time-tabs button[aria-pressed=true]{color:var(--accent);font-weight:650}
+.perf-grid,.hist {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.perf .card {padding:14px 17px;gap:7px}
+.perf-grid strong {font-size:clamp(16px,1.7vw,24px)}
+.perf small,.trace span {color:#506581;font-size:13px}
+.perf canvas {width:100%;height:clamp(60px,9vh,118px)}
+.hist {grid-template-columns:repeat(6,1fr)}
+.hist b {display:block;padding:5px 0 7px;background:linear-gradient(to right,#295adb var(--share),#e6edf7 0) bottom/100% 4px no-repeat}
+main[data-page="6"] .row {flex-wrap:wrap}
+@media(prefers-reduced-motion:reduce){.time-tabs i{transition:none}}
+@media(max-width:900px){.perf-grid{grid-template-columns:repeat(2,1fr)}.hist{grid-template-columns:repeat(3,1fr)}}

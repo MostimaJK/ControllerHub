@@ -28,13 +28,5 @@ try {
         if ($taskCheckProcess.ExitCode -ne 0) { throw "Self check failed: $taskCheckResult" }
         Get-Content -LiteralPath $taskCheckResult
     }
-    if ($Package) {
-        $taskRelease = Join-Path $PSScriptRoot 'releases/latest'
-        New-Item -ItemType Directory -Path $taskRelease -Force | Out-Null
-        $taskArchive = Join-Path $taskRelease "ControllerHub-v$taskProductVersion-win-x64.zip"
-        Compress-Archive -Path (Join-Path $taskDist '*') -DestinationPath $taskArchive -Force
-        $taskHash = (Get-FileHash -LiteralPath $taskArchive -Algorithm SHA256).Hash.ToLowerInvariant()
-        Set-Content -LiteralPath ($taskArchive + '.sha256') -Value ($taskHash + '  ' + [IO.Path]::GetFileName($taskArchive)) -Encoding ascii
-        Write-Host "Release package: $taskArchive"
-    }
+    if ($Package) { & ./scripts/build-portable.ps1 }
 } finally { Pop-Location }

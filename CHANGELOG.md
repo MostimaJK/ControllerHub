@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 · 2026-12-18
+
+- Ship one self-contained EXE with optional first-use driver installation.
+- Remove VIIPER, streamline output and expose software timing. See [migration limits](RELEASE_NOTES.md).
+
+## 1.1.0 · 2026-12-17
+
+- Added controller detection, Smooth Tabs, faster USB reconnects and HIDMaestro as the default output.
+
 ## 1.0.0 · 2026-11-26
 
 ControllerHub now opens in English on first launch and remembers your language selection. See the [English and Traditional Chinese release notes](RELEASE_NOTES.md).

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -19,12 +19,25 @@ namespace ControllerHub.Portable
         static void Reject(Action action, string name) { bool rejected = false; try { action(); } catch (InvalidDataException) { rejected = true; } Check(rejected, name); }
         static byte[] Archive(params string[] names)
         {
-            using (var stream = new MemoryStream())
+            var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+            try
             {
-                using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
-                    foreach (var name in names) using (var target = zip.CreateEntry(name).Open()) { var bytes = Encoding.UTF8.GetBytes("hello"); target.Write(bytes, 0, bytes.Length); }
-                return stream.ToArray();
+                // Archive paths are ignored by the launcher. The manifest is authoritative.
+                var args = new List<string>();
+                foreach (var name in names)
+                {
+                    string file = "entry" + args.Count;
+                    File.WriteAllText(Path.Combine(dir.FullName,file), name == "other.txt" ? "other" : "hello");
+                    args.Add(file);
+                }
+                var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"tar.exe"),
+                    "-cJf sample.tar.xz " + String.Join(" ",args)) {
+                    UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=dir.FullName
+                };
+                using (var tar=Process.Start(info)) { tar.WaitForExit(); if(tar.ExitCode!=0)throw new IOException("tar fixture"); }
+                return File.ReadAllBytes(Path.Combine(dir.FullName,"sample.tar.xz"));
             }
+            finally { dir.Delete(true); }
         }
         static string Digest(byte[] bytes) { using (var stream = new MemoryStream(bytes)) return PortableFiles.Hash(stream); }
         static PayloadFile FileEntry(string path) { return new PayloadFile { Path = path, Length = 5, Hash = Digest(Encoding.UTF8.GetBytes("hello")) }; }
@@ -53,8 +66,8 @@ namespace ControllerHub.Portable
                 Task.WaitAll(tasks);
                 Check(opens == 2 && tasks.Select(t => t.Result).Distinct().Count() == 1, "concurrent launches extract once");
                 Reject(delegate { PortableFiles.Extract(new MemoryStream(Archive("../outside")), Path.Combine(root, "traversal"), new[] { FileEntry("../outside") }); }, "archive traversal rejected");
-                Reject(delegate { PortableFiles.Extract(new MemoryStream(Archive("readme.txt", "readme.txt")), Path.Combine(root, "duplicates"), files); }, "duplicate archive entry rejected");
-                Reject(delegate { PortableFiles.Extract(new MemoryStream(Archive("other.txt")), Path.Combine(root, "unexpected"), files); }, "unexpected archive entry rejected");
+                Reject(delegate { PortableFiles.Extract(new MemoryStream(Archive("readme.txt", "readme.txt")), Path.Combine(root, "duplicates"), files); }, "trailing archive data rejected");
+                Reject(delegate { PortableFiles.Extract(new MemoryStream(Archive("other.txt")), Path.Combine(root, "unexpected"), files); }, "unexpected payload content rejected");
                 Reject(delegate { PortableFiles.Extract(new MemoryStream(bytes), Path.Combine(root, "missing"), new[] { FileEntry("readme.txt"), FileEntry("missing.txt") }); }, "missing archive entry rejected");
                 var wrong = FileEntry("readme.txt"); wrong.Hash = new string('0', 64);
                 Reject(delegate { PortableFiles.Extract(new MemoryStream(bytes), Path.Combine(root, "checksum"), new[] { wrong }); }, "file checksum mismatch rejected");

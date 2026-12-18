@@ -11,10 +11,10 @@ try {
     $taskVersion = $taskLock.portableRuntime.version
     if (-not $taskVersion) { throw 'Missing portable runtime lock.' }
     $taskWork = Join-Path $taskRoot 'artifacts/portable-build'
-    $taskPayload = Join-Path $taskWork ('payload-' + $taskProductVersion + '-net' + $taskVersion)
+    $taskPayload = Join-Path $taskWork ('payload-' + $taskProductVersion + '-compact-net' + $taskVersion)
     New-Item -ItemType Directory -Path $taskWork -Force | Out-Null
     if (-not $SkipPublish) {
-        & $taskDotnet publish src/ControllerFusion.App/ControllerFusion.App.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained true "-p:ControllerHubPortableRuntimeVersion=$taskVersion" -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false -o $taskPayload --verbosity minimal
+        & $taskDotnet publish src/ControllerFusion.App/ControllerFusion.App.csproj --artifacts-path artifacts/compact-obj -c Release -p:ControllerHubCompact=true -p:Platform=x64 -r win-x64 --self-contained true "-p:ControllerHubPortableRuntimeVersion=$taskVersion" -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false -o $taskPayload --verbosity minimal
         if ($LASTEXITCODE -ne 0) { throw 'Self-contained publish failed.' }
     }
     $taskRuntime = Get-Content -LiteralPath (Join-Path $taskPayload 'ControllerHub.runtimeconfig.json') -Raw | ConvertFrom-Json
@@ -30,6 +30,11 @@ try {
     }
     Copy-Item -LiteralPath README.md,README.zh-Hans.md,README.zh-Hant.md,RELEASE_NOTES.md,COPYING,THIRD_PARTY_NOTICES.md,DEPENDENCIES.lock.json -Destination $taskPayload -Force
     foreach ($taskDirectory in @('docs','licenses')) { Copy-Item -LiteralPath $taskDirectory -Destination $taskPayload -Recurse -Force }
+    # Keep archived license texts in the repository, outside the current distribution.
+    foreach ($name in 'VIIPER-GPL-3.0.txt','USBIP-BSD-2-Clause.txt') {
+        $legacyNotice = Join-Path $taskPayload "licenses/$name"
+        if (Test-Path -LiteralPath $legacyNotice) { Remove-Item -LiteralPath $legacyNotice }
+    }
     $taskNuget = (& $taskDotnet nuget locals global-packages --list) -replace '^.*?:\s+',''
     foreach ($taskPack in @('microsoft.netcore.app.runtime.win-x64','microsoft.windowsdesktop.app.runtime.win-x64')) {
         $taskPackRoot = Join-Path $taskNuget ($taskPack + '/' + $taskVersion)
@@ -39,20 +44,12 @@ try {
         New-Item -ItemType Directory -Path $taskNoticeTarget -Force | Out-Null
         $taskNotices | Copy-Item -Destination $taskNoticeTarget
     }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $taskZip = Join-Path $taskWork ('payload-' + [Guid]::NewGuid().ToString('N') + '.zip')
-    [IO.Compression.ZipFile]::CreateFromDirectory($taskPayload,$taskZip,[IO.Compression.CompressionLevel]::Optimal,$false)
-    $taskId = (Get-FileHash -LiteralPath $taskZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $taskPack = Join-Path $taskWork 'compact.tar.xz'
     $taskManifest = Join-Path $taskWork 'payload.manifest'
-    $taskLines = [Collections.Generic.List[string]]::new()
-    $taskLines.Add($taskId); $taskLines.Add($taskVersion)
-    foreach ($taskFile in (Get-ChildItem -LiteralPath $taskPayload -Recurse -File | Sort-Object FullName)) {
-        $taskName = [IO.Path]::GetRelativePath($taskPayload,$taskFile.FullName).Replace('\','/')
-        if ($taskName -match '[\t\r\n]') { throw 'Invalid payload filename.' }
-        $taskHash = (Get-FileHash -LiteralPath $taskFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $taskLines.Add($taskHash + "`t" + $taskFile.Length + "`t" + $taskName)
-    }
-    [IO.File]::WriteAllLines($taskManifest,$taskLines,[Text.UTF8Encoding]::new($false))
+    & python -X utf8 scripts/pack-portable.py $taskPayload $taskPack $taskManifest $taskVersion
+    if ($LASTEXITCODE) { throw 'Portable compression failed.' }
+    $taskLines = Get-Content -LiteralPath $taskManifest
+    $taskId = $taskLines[0]
     $taskCompiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     if (-not (Test-Path -LiteralPath $taskCompiler)) { throw 'The Windows .NET Framework compiler is required to build the small launcher.' }
     $taskFrameworkRoot = Split-Path -Parent $taskCompiler
@@ -60,7 +57,7 @@ try {
     New-Item -ItemType Directory -Path $taskRelease -Force | Out-Null
     $taskExe = Join-Path $taskRelease "ControllerHub-v$taskProductVersion-portable-win-x64.exe"
     $taskSources = @('src/ControllerHub.Portable/Launcher.cs','src/ControllerHub.Portable/PortableFiles.cs') | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }
-    $taskArguments = @('/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/langversion:5','/codepage:65001',"/out:$taskExe",'/win32icon:src/ControllerFusion.App/app.ico',"/resource:$taskZip,ControllerHub.Payload.zip","/resource:$taskManifest,ControllerHub.Payload.manifest",'/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',('/reference:' + (Join-Path $taskFrameworkRoot 'System.IO.Compression.dll')))
+    $taskArguments = @('/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/langversion:5','/codepage:65001',"/out:$taskExe",'/win32icon:src/ControllerFusion.App/app.ico',"/resource:$taskPack,ControllerHub.Payload.xz","/resource:$taskManifest,ControllerHub.Payload.manifest",'/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',('/reference:' + (Join-Path $taskFrameworkRoot 'System.IO.Compression.dll')))
     & $taskCompiler @taskArguments @taskSources
     if ($LASTEXITCODE -ne 0) { throw 'Portable launcher compilation failed.' }
     $taskHash = (Get-FileHash -LiteralPath $taskExe -Algorithm SHA256).Hash.ToLowerInvariant()

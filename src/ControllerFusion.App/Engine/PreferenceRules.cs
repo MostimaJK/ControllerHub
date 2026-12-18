@@ -4,7 +4,6 @@ public static class PreferenceRules
 {
     public static void Validate(Preferences p)
     {
-        if(p.OutputEngine is not ("HIDMaestro" or "VIIPER")) p.OutputEngine="HIDMaestro";
         if(p.ExtraCenters==null || p.ExtraCenters.Values.Any(v=>!(v.Peak<=.18)) || !double.IsFinite(p.DeadZone) || p.DeadZone is <0 or >30 || !(p.SwitchCenter.Peak<=.18) || !(p.SonyCenter.Peak<=.18))
             throw new System.IO.InvalidDataException("Invalid stick calibration");
         p.Language = UiText.Normalize(p.Language);

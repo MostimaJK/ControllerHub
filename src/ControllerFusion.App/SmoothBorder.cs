@@ -47,7 +47,6 @@ public sealed class ChoiceSymbol : Decorator
             var name=(e.NewValue as string) switch
             {
                 "Bluetooth" or "藍牙" or "蓝牙"=>"bluetooth",
-                "VIIPER" or "HIDMaestro"=>"memory",
                 string s when s.Contains("USB")=>"usb",
                 string s when s.Contains("中文") || s=="English"=>"translate",
                 string s when s.Contains("識別") || s.Contains("识别") || s=="Auto detect"=>"search",

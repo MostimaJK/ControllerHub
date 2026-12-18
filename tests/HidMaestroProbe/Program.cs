@@ -4,7 +4,7 @@ using HIDMaestro;
 using HIDMaestro.Internal;
 
 if(args is ["--profiles"] && await Modes.Run()!=0)return 1;
-if(args is ["--profiles"] or ["--bridge"] or ["--baseline"] or ["--cycles"])
+if(args is ["--profiles"] or ["--bridge"] or ["--cycles"])
 {
     bool stress=args[0]=="--cycles";
     using var timeout=new CancellationTokenSource(stress?360000:60000);
@@ -17,7 +17,7 @@ if(args is ["--profiles"] or ["--bridge"] or ["--baseline"] or ["--cycles"])
             var rumble=new TaskCompletionSource<(byte,byte)>(TaskCreationOptions.RunContinuationsAsynchronously);
             output.Rumble+=(l,r)=>{if(l!=0||r!=0)rumble.TrySetResult((l,r));};
             output.Fault+=Console.WriteLine;
-            await output.Start("Xbox",timeout.Token,useMaestro:args[0]!="--baseline");
+            await output.Start("Xbox",timeout.Token);
             var pressed=new DS4State{Cross=true,DpadUp=true,DpadRight=true,LX=220,LY=35,RX=12,RY=221,L2=100,R2=200};
             var packet=PadPackets.Encode(pressed,"Xbox");
             XboxObservation? seen=null;
@@ -55,16 +55,12 @@ if(args is ["--profiles"] or ["--bridge"] or ["--baseline"] or ["--cycles"])
                         var state=XInputEndpoint.Read(index);
                         if(state.HasValue && ((state.Value.Buttons & 4096)!=0)==down)break;
                         if(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds>2)return 1;
-                        if(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds>10)
-                        {
-                            Thread.Sleep(2);
-                            if(!output.Submit(down?packet:neutral))return 1;
-                        }
-                        else Thread.SpinWait(64);
+                        Thread.SpinWait(64);
                     }
                     if(j>=10)times.Add(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                     Thread.Sleep(4);
                 }
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(output.PipelineStatistics));
                 times.Sort();
                 Console.WriteLine($"{args[0]} 100 edges ms: P50={times[49]:F4} P95={times[94]:F4} P99={times[98]:F4}");
             }

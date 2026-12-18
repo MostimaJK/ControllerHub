@@ -12,6 +12,13 @@ public sealed class ControllerEngine : IAsyncDisposable
 {
     readonly FusionInput input=new();
     readonly InputStatistics statistics=new();
+    internal sealed record BleLink(double? IntervalMs,bool ThroughputAccepted);
+    internal volatile BleLink? BluetoothLink;
+    internal readonly TimingWindow Intervals=new();
+    internal TimingWindow? Submission=>output?.Submission;
+    int timingSession;
+    internal int TimingSession=>Volatile.Read(ref timingSession);
+    internal void ResetTiming(){Intervals.Clear();Submission?.Clear();Interlocked.Increment(ref timingSession);}
     readonly object mappingGate=new();
     readonly InputPacketMapper packetMapper=new();
     readonly InputReadiness readiness=new();
@@ -100,6 +107,8 @@ public sealed class ControllerEngine : IAsyncDisposable
     }
     void Set(string phase,string detail,bool hasInput=false,bool hasOutput=false)
     { Status=new(phase,detail,hasInput,hasOutput); Log?.Invoke(phase+"："+detail); Changed?.Invoke(Status); }
+    internal Func<CancellationToken,Task<bool>>? ConfirmDriverSetup {get;set;}
+    internal bool RememberedOnly {get;init;}
     public Task Run(Preferences p,CancellationToken external,bool inputOnly=false)=>Task.Run(()=>RunCore(p,external,inputOnly),external);
     async Task RunCore(Preferences p,CancellationToken external,bool inputOnly)
     {
@@ -143,14 +152,14 @@ public sealed class ControllerEngine : IAsyncDisposable
         try
         {
             var connectClock=Stopwatch.StartNew();
-            if(!inputOnly && p.OutputEngine=="HIDMaestro")
+            if(!inputOnly)
                 driverCheck=Task.Run(MaestroOutput.Installed);
             session=linked;CleanupSucceeded=true;lastOutputStatistics=null;
             var token=linked.Token;
             Update(p); ActiveTransport=p.Transport; selectedSlot=-1; fault=null; retryable=false; transportChanged=false;
             Interlocked.Increment(ref generation);
             Interlocked.Exchange(ref reportCount,0); Interlocked.Exchange(ref feedbackCount,0);
-            statistics.Reset();readiness.Reset();
+            ResetTiming();statistics.Reset();readiness.Reset();
             windowReports=0; windowStart=Stopwatch.GetTimestamp(); Hertz=0; LastFrame=null; Battery=-1; Charging=false;
             Set("準備連接","啟動隔離的手柄輸入引擎。");
             if(windows)
@@ -226,6 +235,7 @@ public sealed class ControllerEngine : IAsyncDisposable
                     var candidates=Candidates;
                     if(candidates.Length==1)
                     {
+                        if(RememberedOnly && !candidates[0].Remembered)throw new IOException("No remembered controller");
                         paired=true;
                         Set(candidates[0].Remembered?"重新連線":"藍牙配對",candidates[0].Remembered?"正在連接已記住的 Switch 2 Pro。":"正在配對找到的 Switch 2 Pro。");
                         await input.Associate(candidates[0].Id,searchToken);
@@ -256,7 +266,6 @@ public sealed class ControllerEngine : IAsyncDisposable
             if(!inputOnly)
             {
             var activeOutput=new VirtualOutput(); output=activeOutput;
-            output.Log+=s=>Log?.Invoke(s);
             var activeFeedback=feedback;
             output.AdvancedFeedback=frame=> {
                 if(!ReferenceEquals(output,activeOutput)) return true;
@@ -266,14 +275,18 @@ public sealed class ControllerEngine : IAsyncDisposable
             };
             output.Fault+=s=>{if(!ReferenceEquals(output,activeOutput))return;fault=s;Log?.Invoke(s);try {linked.Cancel();}catch(ObjectDisposedException){}};
             output.Rumble+=(large,small)=> { if(!ReferenceEquals(output,activeOutput)) return; Interlocked.Increment(ref feedbackCount); SendRumble(large,small); };
-            bool useMaestro=p.OutputEngine=="HIDMaestro";
-            if(useMaestro && !await driverCheck!)
+            bool firstUse=!await driverCheck!;
+            if(firstUse)
             {
-                Log?.Invoke("HIDMaestro driver missing. Using VIIPER.");
-                useMaestro=false;
+                token.ThrowIfCancellationRequested();
+                var confirm=ConfirmDriverSetup;
+                if(confirm==null)throw new IOException("未安裝 HIDMaestro，請到診斷與設定查看驅動。");
+                if(!await confirm(token))throw new IOException("已取消安裝。可改用僅測試實體輸入。");
+                token.ThrowIfCancellationRequested();
+                Set("輸入已就緒","正在安裝 HIDMaestro 驅動，完成後會自動連接。",true);
             }
-            Log?.Invoke(useMaestro ? p.Output+" / HIDMaestro" : p.Output+" / VIIPER");
-            await output.Start(p.Output,token,useMaestro:useMaestro);
+            Log?.Invoke(p.Output+" / HIDMaestro");
+            await output.Start(p.Output,token,firstUse);
             var priorXbox=output.PriorXbox;
             if(p.Output=="Xbox")
             {
@@ -288,14 +301,15 @@ public sealed class ControllerEngine : IAsyncDisposable
             }
             if(p.Output!="Xbox")
             {
-                var endpoint=await VirtualHidEndpoint.Wait(p.Output,output.ImportedPort,token,output.MaestroPath);
+                var endpoint=await VirtualHidEndpoint.Wait(p.Output,token,output.MaestroPath);
                 endpoint.CloseDevice();
             }
             if(!windows && p.HidePhysical) HidingStatus=input.ConfigureHiding(selectedSlot,true);
             Log?.Invoke($"Game ready: {connectClock.Elapsed.TotalMilliseconds:F1} ms");
-            Set("遊戲輸出已就緒",$"{p.Controller} → {p.Output} · {(useMaestro?"HIDMaestro":"VIIPER")}",true,true);
+            Set("遊戲輸出已就緒",$"{p.Controller} → {p.Output} · HIDMaestro",true,true);
             }
             else Set("輸入測試中","僅讀取實體手柄；可到震動頁測試普通震動。",true);
+            long linkProbe=0;
             long transportProbe=Stopwatch.GetTimestamp();
             while(true)
             {
@@ -306,6 +320,13 @@ public sealed class ControllerEngine : IAsyncDisposable
                     if(!Windows.Gaming.Input.Gamepad.Gamepads.Contains(windowsPad!))
                     {retryable=true;throw new IOException("手柄已離線。");}
                     continue;
+                }
+                if(p.Controller=="Switch 2 Pro" && p.Transport=="藍牙" &&
+                    (linkProbe==0 || Stopwatch.GetElapsedTime(linkProbe).TotalSeconds>=2))
+                {
+                    linkProbe=Stopwatch.GetTimestamp();
+                    var interval=await Task.Run(input.ReadBleInterval,token);
+                    BluetoothLink=new BleLink(interval,input.ThroughputAccepted);
                 }
                 if(p.Controller is ("Switch 2 Pro" or "PS5 DualSense") && p.Transport=="藍牙" && Volatile.Read(ref settings).AutoTransport && Stopwatch.GetElapsedTime(transportProbe).TotalSeconds>=2)
                 {
@@ -338,6 +359,7 @@ public sealed class ControllerEngine : IAsyncDisposable
             finally
             {
                 if(!CleanupSucceeded)retryable=false;
+                BluetoothLink=null;
                 selectedSlot=-1; xboxIndex=null; session=null; Battery=-1; Charging=false; Hertz=0; LastFrame=null;
                 lifecycle.Release();
                 Status=Status with { InputReady=false,OutputReady=false };
@@ -353,7 +375,7 @@ public sealed class ControllerEngine : IAsyncDisposable
     void OnFrame(int slot,DS4State state,long receivedTimestamp)
     {
         if(slot!=Volatile.Read(ref selectedSlot)) return;
-        var now=Stopwatch.GetTimestamp(); readiness.Observe(now);statistics.Observe(now); Interlocked.Exchange(ref lastReport,receivedTimestamp);
+        var now=Stopwatch.GetTimestamp(); readiness.Observe(now);statistics.Observe(now);Intervals.Input(receivedTimestamp); Interlocked.Exchange(ref lastReport,receivedTimestamp);
         Interlocked.Increment(ref reportCount); windowReports++;
         if(Stopwatch.GetElapsedTime(windowStart,now).TotalSeconds>=1) { Hertz=windowReports/Stopwatch.GetElapsedTime(windowStart,now).TotalSeconds; windowStart=now; windowReports=0; }
         LastFrame=state;
@@ -421,7 +443,7 @@ public sealed class ControllerEngine : IAsyncDisposable
             HidDevice? hid=null;
             try
             {
-                hid=await VirtualHidEndpoint.Wait("PS5",current.ImportedPort,token.Token,current.MaestroPath);
+                hid=await VirtualHidEndpoint.Wait("PS5",token.Token,current.MaestroPath);
                 hid.OpenDevice(false);
                 var data=new byte[hid.Capabilities.InputReportByteLength];int matched=0;
                 while(matched<3)
@@ -440,15 +462,6 @@ public sealed class ControllerEngine : IAsyncDisposable
         finally {FrameReceived-=Capture;}
     }
 
-    public async Task TestGameHd()
-    {
-        var current=output;
-        if(current?.Ready!=true || current.Mode!="PS5")throw new InvalidOperationException("請先連接 PS5 輸出模式。");
-        using var token=CancellationTokenSource.CreateLinkedTokenSource(runCancellation?.Token??CancellationToken.None);
-        token.CancelAfter(5000);
-        if(current.UsesMaestro)throw new IOException("PS5 USB Audio: VIIPER");
-        await Task.Run(()=>FusionAudioTests.PlayVirtualHaptics(current.ImportedPort,token.Token),token.Token);
-    }
     public async Task TestAudio()
     {
         var p=Volatile.Read(ref settings);
@@ -471,7 +484,7 @@ public sealed class ControllerEngine : IAsyncDisposable
         HidDevice? hid=null;
         try
         {
-            hid=await VirtualHidEndpoint.Wait("PS5",current.ImportedPort,token.Token,current.MaestroPath);
+            hid=await VirtualHidEndpoint.Wait("PS5",token.Token,current.MaestroPath);
             hid.OpenDevice(false);
             byte[] Packet(bool enabled) {var data=new byte[hid.Capabilities.OutputReportByteLength];var report=Input.FusionInput.CreateTriggerTestReport(enabled);report.AsSpan(0,Math.Min(report.Length,data.Length)).CopyTo(data);return data;}
             try

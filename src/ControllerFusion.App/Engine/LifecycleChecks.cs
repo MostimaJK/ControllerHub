@@ -6,6 +6,31 @@ namespace ControllerFusion.Engine;
 // and never changes preferences. Reuses one engine, as disconnect/mode changes do.
 public static class LifecycleChecks
 {
+    internal static async Task ProbeBluetooth(string report)
+    {
+        using var stop=new CancellationTokenSource(45000);
+        await using var engine=new ControllerEngine{RememberedOnly=true};
+        var prefs=new Preferences{Controller="Switch 2 Pro",Transport="藍牙",AutoReconnect=false,
+            AutoTransport=false,HidePhysical=false,AutoProfiles=false,AudioHaptics=false};
+        var run=engine.Run(prefs,stop.Token,inputOnly:true);
+        try
+        {
+            while(!engine.Status.InputReady){
+                if(run.IsCompleted)throw new IOException(engine.Status.Detail);
+                await Task.Delay(100,stop.Token);
+            }
+            await Task.Delay(2000,stop.Token);
+            engine.Intervals.Clear();
+            var start=engine.Reports;
+            var timer=System.Diagnostics.Stopwatch.StartNew();
+            await Task.Delay(10000,stop.Token);
+            if(!engine.HasInput || run.IsCompleted)throw new IOException("Input disconnected");
+            var hz=(engine.Reports-start)/timer.Elapsed.TotalSeconds;
+            File.WriteAllText(report,System.Text.Json.JsonSerializer.Serialize(new {hz,engine.BluetoothLink,gaps=engine.Intervals.Read()}));
+        }
+        finally {stop.Cancel();await run;}
+        if(!engine.CleanupSucceeded)throw new IOException("Input cleanup failed");
+    }
     public static async Task Run(string path,string controller,string transport,bool testHaptics=false)
     {
         File.WriteAllText(path,"Release lifecycle acceptance; audio/hiding disabled.\n");

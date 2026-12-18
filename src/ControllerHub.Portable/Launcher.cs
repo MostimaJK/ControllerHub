@@ -12,8 +12,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ControllerHub Portable")]
 [assembly: AssemblyProduct("ControllerHub")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace ControllerHub.Portable
 {
@@ -38,6 +38,17 @@ namespace ControllerHub.Portable
             result.Append('\\', slashes * 2); return result.Append('"').ToString();
         }
 
+        static string CacheParent()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ControllerHub", "Portable");
+        }
+
+        static bool HasCache()
+        {
+            using (var reader = new StreamReader(Resource("manifest"), Encoding.UTF8))
+                return Directory.Exists(PortableFiles.Destination(CacheParent(),reader.ReadLine()));
+        }
+
         static int Run(string[] args)
         {
             string id, runtime; var files = new List<PayloadFile>();
@@ -51,8 +62,8 @@ namespace ControllerHub.Portable
                     files.Add(new PayloadFile { Hash = parts[0], Length = Int64.Parse(parts[1], CultureInfo.InvariantCulture), Path = parts[2] });
                 }
             }
-            var parent = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ControllerHub", "Portable");
-            var cache = PortableFiles.Prepare(parent, id, files, delegate { return Resource("zip"); });
+            var parent = CacheParent();
+            var cache = PortableFiles.Prepare(parent, id, files, delegate { return Resource("xz"); });
             if (args.Length > 0 && args[0] == "--portable-verify")
             {
                 if (args.Length != 2) throw new ArgumentException("Usage: --portable-verify <report path>");
@@ -88,6 +99,14 @@ namespace ControllerHub.Portable
             if (args.Length > 0)
             {
                 try { return Run(args); } catch (Exception error) { RecordError(error); return 1; }
+            }
+            // Skip the WinForms splash for warm starts. Prepare still verifies every file.
+            try { if (HasCache()) return Run(args); }
+            catch (Exception ex)
+            {
+                RecordError(ex);
+                MessageBox.Show(ex.Message, "ControllerHub", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
             }
             Application.EnableVisualStyles(); int result = 0;
             using (var splash = new Form { Text = "ControllerHub", ClientSize = new Size(360, 82), StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ControlBox = false })

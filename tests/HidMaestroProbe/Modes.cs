@@ -11,7 +11,7 @@ internal static class Modes
         {
             await using var output=new VirtualOutput();
             output.Fault+=Console.WriteLine;
-            await output.Start(mode,stop.Token,useMaestro:true);
+            await output.Start(mode,stop.Token);
             var (vid,pid)=mode switch {"PS5"=>(0x054c,0x0ce6),"Pro1"=>(0x057e,0x2009),_=>(0x057e,0x2069)};
             Console.WriteLine(mode);
             var hid=HidDevices.Enumerate(vid,pid).Single(h=>h.DevicePath.StartsWith(@"\\?\hid#hidclass#",StringComparison.OrdinalIgnoreCase));
@@ -49,7 +49,7 @@ internal static class Modes
                     }
                     if(mode=="Pro1" && down && !matched && data[0]==0x30 && (data[3]&4)!=0)
                     {
-                        Console.WriteLine("KNOWN LIMIT: Pro1 input passed but motion report remained zero. Use VIIPER for motion.");
+                        Console.WriteLine("KNOWN LIMIT: Pro1 input passed but motion report remained zero.");
                         if(Environment.GetEnvironmentVariable("CONTROLLERHUB_REQUIRE_PRO1_IMU")=="1")passed=false;
                         Console.WriteLine(Convert.ToHexString(data));
                         continue;
